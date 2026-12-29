@@ -231,6 +231,43 @@ public sealed class StudioSecurityAndPagingTests
         }
     }
 
+    [Fact]
+    public async Task RetriedCallsAreProjectedWithTheirAttemptCount()
+    {
+        var dataPath = CreateDirectory();
+
+        try
+        {
+            var store = new JsonlRunesvanerStore(dataPath);
+
+            // A 5xx retry: the provider may have billed both attempts, which the list has to surface.
+            await store.WriteAsync(
+                Record("retry-1", "session-retry", startedAt: null) with
+                {
+                    Attempt = 2,
+                    PossibleDuplicateBilling = true,
+                },
+                TestContext.Current.CancellationToken);
+            await store.WriteAsync(Record("single-1", "session-retry"), TestContext.Current.CancellationToken);
+
+            using var factory = new StudioFactory(dataPath, token: "test-token");
+            using var client = Authorized(factory);
+
+            var body = await client.GetStringAsync("/api/requests", TestContext.Current.CancellationToken);
+
+            Assert.Contains("\"attempt\":2", body, StringComparison.Ordinal);
+            Assert.Contains("\"possibleDuplicateBilling\":true", body, StringComparison.Ordinal);
+            Assert.Contains("\"attempt\":1", body, StringComparison.Ordinal);
+
+            var detail = await client.GetStringAsync("/api/requests/retry-1", TestContext.Current.CancellationToken);
+            Assert.Contains("attempt", detail, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(dataPath, recursive: true);
+        }
+    }
+
     private static string? Single(HttpResponseMessage response, string name)
         => response.Headers.TryGetValues(name, out var values) ? values.FirstOrDefault() : null;
 

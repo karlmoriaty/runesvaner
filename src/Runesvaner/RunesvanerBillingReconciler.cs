@@ -9,21 +9,31 @@ public sealed record RunesvanerBillingLine(
     decimal Amount,
     string Currency = "USD");
 
-/// <summary>Recorded versus billed cost for one provider/model pair.</summary>
+/// <summary>
+/// Recorded versus billed cost for one provider/model pair. <c>Attempts</c> counts the transports actually
+/// used, and <c>DuplicateBillingRisk</c> counts the records whose retry may have been charged twice
+/// (docs/14-hidden-requirements.md H-19).
+/// </summary>
 public sealed record RunesvanerReconciliationRow(
     string Provider,
     string Model,
     decimal Recorded,
     decimal Billed,
     decimal Difference,
-    double DifferencePercent);
+    double DifferencePercent,
+    int Requests = 0,
+    int Attempts = 0,
+    int DuplicateBillingRisk = 0,
+    string Currency = "USD");
 
 /// <summary>Reconciliation result for all provider/model pairs.</summary>
 public sealed record RunesvanerReconciliationReport(
     IReadOnlyList<RunesvanerReconciliationRow> Rows,
     decimal RecordedTotal,
     decimal BilledTotal,
-    decimal DifferenceTotal)
+    decimal DifferenceTotal,
+    int AttemptsTotal = 0,
+    int DuplicateBillingRiskTotal = 0)
 {
     /// <summary>Returns whether every row is within the supplied percentage tolerance.</summary>
     public bool WithinTolerance(double thresholdPercent)
@@ -41,31 +51,42 @@ public static class RunesvanerBillingReconciler
         ArgumentNullException.ThrowIfNull(records);
         ArgumentNullException.ThrowIfNull(billingLines);
 
-        var recorded = records
+        // A recorded sum and a billed sum in different currencies cannot be subtracted, so the currency is
+        // part of the key rather than an afterthought.
+        var groups = records
             .Where(record => record.Cost is { Status: CostStatus.Known or CostStatus.Partial, Total: not null })
-            .GroupBy(record => new
-            {
-                Provider = (record.Provider ?? "-").ToLowerInvariant(),
-                Model = (record.RequestModel ?? record.ResponseModel ?? "-").ToLowerInvariant()
-            })
+            .GroupBy(record => (
+                Provider: (record.Provider ?? "-").ToLowerInvariant(),
+                Model: (record.RequestModel ?? record.ResponseModel ?? "-").ToLowerInvariant(),
+                Currency: record.Cost!.Currency ?? "USD"))
             .ToDictionary(
-                group => (group.Key.Provider, group.Key.Model),
-                group => group.Sum(record => record.Cost!.Total!.Value));
+                group => group.Key,
+                group => new
+                {
+                    Amount = group.Sum(record => record.Cost!.Total!.Value),
+                    Requests = group.Count(),
+                    Attempts = group.Sum(record => Math.Max(1, record.Attempt)),
+                    Duplicates = group.Count(record => record.PossibleDuplicateBilling),
+                });
 
         var billed = billingLines
-            .GroupBy(line => (line.Provider.ToLowerInvariant(), line.Model.ToLowerInvariant()))
+            .GroupBy(line => (
+                Provider: line.Provider.ToLowerInvariant(),
+                Model: line.Model.ToLowerInvariant(),
+                Currency: string.IsNullOrWhiteSpace(line.Currency) ? "USD" : line.Currency))
             .ToDictionary(
                 group => group.Key,
                 group => group.Sum(line => line.Amount));
 
-        var keys = recorded.Keys
+        var keys = groups.Keys
             .Union(billed.Keys)
             .OrderBy(key => key.Item1, StringComparer.Ordinal)
             .ThenBy(key => key.Item2, StringComparer.Ordinal);
 
         var rows = keys.Select(key =>
         {
-            var recordedAmount = recorded.GetValueOrDefault(key);
+            var group = groups.GetValueOrDefault(key);
+            var recordedAmount = group?.Amount ?? 0m;
             var billedAmount = billed.GetValueOrDefault(key);
             var difference = recordedAmount - billedAmount;
             var percent = billedAmount == 0
@@ -73,19 +94,25 @@ public static class RunesvanerBillingReconciler
                 : (double)(difference / billedAmount * 100m);
 
             return new RunesvanerReconciliationRow(
-                key.Item1,
-                key.Item2,
+                key.Provider,
+                key.Model,
                 recordedAmount,
                 billedAmount,
                 difference,
-                percent);
+                percent,
+                group?.Requests ?? 0,
+                group?.Attempts ?? 0,
+                group?.Duplicates ?? 0,
+                key.Currency);
         }).ToArray();
 
         return new RunesvanerReconciliationReport(
             rows,
             rows.Sum(row => row.Recorded),
             rows.Sum(row => row.Billed),
-            rows.Sum(row => row.Difference));
+            rows.Sum(row => row.Difference),
+            rows.Sum(row => row.Attempts),
+            rows.Sum(row => row.DuplicateBillingRisk));
     }
 }
 

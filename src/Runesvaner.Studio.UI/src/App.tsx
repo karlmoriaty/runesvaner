@@ -215,6 +215,7 @@ function RequestsTable({
             <th className={styles.numeric}>TTFT</th>
             <th className={styles.numeric}>Cost</th>
             <th>Status</th>
+            <th>Attempts</th>
           </tr>
         </thead>
         <tbody>
@@ -247,6 +248,18 @@ function RequestsTable({
                 <span className={row.status === 'Ok' ? styles.statusOk : styles.statusBad}>
                   {row.status.toLowerCase()}
                 </span>
+              </td>
+              <td className={styles.mono}>
+                {row.attempt > 1 ? (
+                  // Retried calls carry the provider wait inside the duration and may have been billed twice,
+                  // so the count has to be visible where the latency is read.
+                  <span title={row.possibleDuplicateBilling ? 'Retry may have been billed twice' : 'Retried after a rate limit rejection'}>
+                    {row.attempt}
+                    {row.possibleDuplicateBilling ? ' ⚠' : ''}
+                  </span>
+                ) : (
+                  <span className={styles.muted}>1</span>
+                )}
               </td>
             </tr>
           ))}
@@ -389,6 +402,12 @@ function DetailPanel({ requestId, onClose }: { requestId: string; onClose: () =>
               <CostLine label="Input" value={formatMoney(cost.input, cost.currency)} />
               <CostLine label="Cached input" value={formatMoney(cost.cachedInput, cost.currency)} />
               <CostLine label="Output" value={formatMoney(cost.output, cost.currency)} />
+              {record.attempt > 1 && (
+                <CostLine
+                  label="Transport attempts"
+                  value={`${record.attempt}${record.possibleDuplicateBilling ? ' · billing unknown' : ''}`}
+                />
+              )}
               <CostLine label="Reasoning" value={formatMoney(cost.reasoning, cost.currency)} />
               {cost.modal?.image !== null && cost.modal?.image !== undefined && (
                 <CostLine label="Images" value={formatMoney(cost.modal.image, cost.currency)} />

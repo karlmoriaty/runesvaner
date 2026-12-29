@@ -26,6 +26,7 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
     private readonly Counter<long> _tokens;
     private readonly Counter<double> _cost;
     private readonly Counter<long> _requests;
+    private readonly Counter<long> _retries;
 
     /// <summary>Creates an exporter over custom ActivitySource and Meter instances.</summary>
     public RunesvanerOpenTelemetryExporter(ActivitySource? activitySource = null, Meter? meter = null)
@@ -37,6 +38,7 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
         _tokens = _meter.CreateCounter<long>("runesvaner.ai.tokens", "{token}");
         _cost = _meter.CreateCounter<double>("runesvaner.ai.cost", "{usd}");
         _requests = _meter.CreateCounter<long>("runesvaner.ai.requests", "{request}");
+        _retries = _meter.CreateCounter<long>("runesvaner.ai.retries", "{retry}");
     }
 
     private RunesvanerOpenTelemetryExporter(
@@ -163,6 +165,11 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
         }
 
         _requests.Add(1, BuildTags(record));
+
+        if (record.Attempt > 1)
+        {
+            _retries.Add(record.Attempt - 1, RetryTags(record));
+        }
         _requestDuration.Record(record.DurationUs / 1_000_000.0, BuildTags(record));
 
         if (record.TtftUs is { } ttftUs)
@@ -210,6 +217,20 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
         _tokens.Add(value.Value, tags);
     }
 
+    private static TagList RetryTags(RunesvanerRequestRecord record)
+    {
+        var tags = new TagList { { "runesvaner.request_id", record.RequestId } };
+        tags = AddIfPresent(tags, "gen_ai.provider.name", record.Provider);
+        tags = AddIfPresent(tags, "gen_ai.request.model", record.RequestModel);
+        tags = AddIfPresent(
+            tags,
+            "error.type",
+            record.Tags is { } recordTags && recordTags.TryGetValue("http.retriedStatus", out var status)
+                ? status
+                : record.Status);
+        return tags;
+    }
+
     private static TagList BuildTags(RunesvanerRequestRecord record)
     {
         var tags = new TagList
@@ -217,6 +238,7 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
             { "gen_ai.operation.name", record.Operation.ToLowerInvariant() },
             { "runesvaner.request_id", record.RequestId },
             { "runesvaner.status", record.Status },
+            { "runesvaner.attempt", Math.Max(1, record.Attempt) },
             { "runesvaner.duration_us", record.DurationUs }
         };
 
@@ -292,6 +314,13 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
             }
 
             tags.Add("runesvaner.usage.source", usage.Source.ToString().ToLowerInvariant());
+        }
+
+        if (record.PossibleDuplicateBilling)
+        {
+            // A retry of an attempt whose billing cannot be established: docs/06-observability-model.md §7.3
+            // reports that as an unknown billing status rather than a silent extra charge.
+            tags = AddIfPresent(tags, "billing.status", "unknown");
         }
 
         if (record.Cost is { } cost)

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 
 namespace Runesvaner;
 
@@ -130,7 +131,7 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
         }
     }
 
-    private sealed class RunesvanerRequestScope : IRunesvanerRequest
+    private sealed class RunesvanerRequestScope : IRunesvanerRequest, IRunesvanerEvidenceSink
     {
         private readonly RunesvanerRequestInfo _info;
         private readonly IRunesvanerStore _store;
@@ -143,6 +144,8 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
         private readonly List<RunesvanerSegment> _segments = new(16);
         private RunesvanerUsage? _usage;
         private RunesvanerContentCapture? _content;
+        private Dictionary<string, string>? _evidenceTags;
+        private readonly List<(int Status, TimeSpan? RetryAfter, bool MayBeBilled)> _retries = [];
         private bool _completed;
 
         public RunesvanerRequestScope(
@@ -199,6 +202,73 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
             }
         }
 
+        /// <inheritdoc />
+        public void RecordRetry(
+            int statusCode,
+            TimeSpan? retryAfter,
+            TimeSpan waited,
+            long failedAtOffsetUs,
+            bool mayBeBilled)
+        {
+            lock (_segmentGate)
+            {
+                if (_completed)
+                {
+                    return;
+                }
+
+                _retries.Add((statusCode, retryAfter, mayBeBilled));
+                // The wait sits between the failed attempt and the retry, so the offset comes from the
+                // failure and the length from what was actually waited.
+                _segments.Add(new RunesvanerSegment(
+                    SegmentKind.RetryWait,
+                    Math.Max(0, failedAtOffsetUs),
+                    Math.Max(0, waited.Ticks / 10),
+                    false,
+                    SegmentMeasurement.Derived));
+
+                AddEvidenceTag("http.retriedStatus", statusCode.ToString(CultureInfo.InvariantCulture));
+
+                // The delay the provider asked for is separate from the delay actually waited: the gap
+                // between the two is client-side queueing, and rate-limit diagnosis needs both numbers.
+                if (retryAfter is { } asked)
+                {
+                    AddEvidenceTag(
+                        "http.retryAfter",
+                        Math.Round(asked.TotalMilliseconds, 0, MidpointRounding.AwayFromZero)
+                            .ToString(CultureInfo.InvariantCulture) + "ms");
+                }
+
+                // A rate limit rejection is known unbilled. Anything else has to be unknown, because a
+                // provider can finish the generation and still fail the transport; unknown is what makes the
+                // record worth flagging as possible double billing (docs/06-observability-model.md §7.3).
+                AddEvidenceTag("billing.status", mayBeBilled ? "unknown" : "not_billed");
+            }
+        }
+
+        /// <inheritdoc />
+        public void RecordTag(string key, string value)
+        {
+            if (string.IsNullOrWhiteSpace(key) || string.IsNullOrEmpty(value))
+            {
+                return;
+            }
+
+            lock (_segmentGate)
+            {
+                if (!_completed)
+                {
+                    AddEvidenceTag(key, value);
+                }
+            }
+        }
+
+        private void AddEvidenceTag(string key, string value)
+        {
+            _evidenceTags ??= new Dictionary<string, string>(StringComparer.Ordinal);
+            _evidenceTags[key] = value;
+        }
+
         public void Complete(RunesvanerRequestResult result)
         {
             RunesvanerUsage? usage;
@@ -219,6 +289,12 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
             }
 
             var tags = CompleteTags(usage);
+
+            // A caller may report the retry count it knows about; the transport layer proves at least as
+            // much, so the recorded attempt count is the larger of the two and duplicate billing follows
+            // only an attempt that may have been billed.
+            var attempts = Math.Max(result.Attempt, _retries.Count + 1);
+            var duplicateBilling = result.Attempt > 1 || _retries.Any(retry => retry.MayBeBilled);
 
             var cost = CalculateCost(result.ResponseModel, usage);
             var (keep, weight) = EvaluateTailSampling(result, cost);
@@ -246,8 +322,8 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
                 result.Stream,
                 _sessionId,
                 content,
-                result.Attempt,
-                result.Attempt > 1,
+                attempts,
+                duplicateBilling,
                 weight);
 
             try
@@ -339,6 +415,16 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
             if (_info.Tags is { Count: > 0 } supplied)
             {
                 tags = new Dictionary<string, string>(supplied, StringComparer.Ordinal);
+            }
+
+            if (_evidenceTags is { Count: > 0 })
+            {
+                tags ??= new Dictionary<string, string>(StringComparer.Ordinal);
+
+                foreach (var tag in _evidenceTags)
+                {
+                    tags[tag.Key] = tag.Value;
+                }
             }
 
             if (!string.IsNullOrEmpty(_options.ApplicationName))

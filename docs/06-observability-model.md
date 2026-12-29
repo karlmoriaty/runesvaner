@@ -219,7 +219,15 @@ Rules:
 | Model known, some usage missing | partial | numeric (missing items marked null) |
 | Model unknown | unknown | null |
 | Price table missing | unknown | null |
-| Retry billing unclear | known/partial + `billing.status=unknown` | numeric + warning |
+| Retry billing unclear | known/partial + `billing.status=unknown` | numeric + warning | (implemented: the HTTP handler proves a retry happened by observing a second send in the same scope after
+a 408/409/425/429/5xx, records a `RetryWait` segment for the measured gap, sets the `runesvaner.attempt` count and
+`billing.status` of `not_billed` (rate-limit rejection, generation never ran) or `unknown` (server error or
+timeout, which may have completed), and flags `PossibleDuplicateBilling` only for the unknown case, where the extra spend is reported in the
+reconciliation instead of being added to a recorded total that the provider never billed. A 429 retry
+counts as an attempt but never as duplicate billing, and two successful calls in one scope — a tool loop — count
+as one attempt. A retry is identified by the second send rather than by a `Retry-After` header, so a sub-second
+backoff still counts; the delay the provider asked for is kept separately as `http.retryAfter`, beside the
+interval that was actually waited.)
 
 ---
 

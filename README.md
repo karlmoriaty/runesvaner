@@ -32,7 +32,7 @@ General APM says "this span is slow." Runesvaner answers "which segment, which c
 | Capability | Description |
 | --- | --- |
 | Latency breakdown | Queue / Auth / Connect / TLS / Upload / Provider queue / TTFT / Generation / Tool / Vector / Serialization / Retry / Unaccounted |
-| Cost ledger | Input / output / cached / reasoning tokens plus image, audio, and character quantities in the unit the provider billed them (`per token` or `per unit`), versioned price tables, cache and batch discounts, retry duplicate-billing checks |
+| Cost ledger | Input / output / cached / reasoning tokens plus image, audio, and character quantities in the unit the provider billed them (`per token` or `per unit`), versioned price tables, cache and batch discounts, retry duplicate-billing checks (`attempt` count, measured `retry_wait` segment, `billing.status` of `not_billed` or `unknown`, provider request id) |
 | Streaming analysis | TTFT, inter-token latency, tokens/s, stream interruption, cancellation, partial responses |
 | Attribution | Tenant / user hash / feature / prompt version / model / provider / endpoint |
 | Local first | Library default SQLite; AOT CLI default JSONL; fallback on failure; no prompt/completion content by default |
