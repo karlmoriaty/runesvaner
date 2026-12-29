@@ -114,6 +114,10 @@
 | Correct token | 200 |
 | Non-localhost Host | 400 |
 | Pagination | Limit, cursor |
+| Parameter bounds | Over-length filter ignored, limit clamped to 1000 |
+| Cross origin | `Origin: http://evil.example` rejected |
+| Empty token | Blank `Studio:Token` regenerates a secret instead of disabling auth |
+| SQLite backend | Studio reads `runesvaner.db`; corrupt file falls back to JSONL and says so |
 | Sort injection | Whitelist rejection |
 | XSS fixture | Escaped |
 | Empty data | Empty state |
@@ -147,6 +151,9 @@ Strategy:
 ### 5.2 OTel Mapping
 
 - Use fixed Runesvaner events, export as OTLP, and validate the fields.
+- Clear ambient `OTEL_*` variables and pin `OTEL_TRACES_SAMPLER=always_on`; a host sampler of
+  `always_off` drops the spans the assertions depend on. Collector fakes match the request path
+  exactly and fail on a short read, so a metric batch can never answer for a trace batch.
 - Bind to the GenAI semconv version; review on upgrade.
 - Do not treat Development fields as a stable contract.
 

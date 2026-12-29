@@ -390,6 +390,15 @@ Tables:
 
 Indexes: `started_at`, `model`, `feature`, `tenant_hash`, `status`, `cost_total`.
 
+Implementation status (2026-12-29): the store writes one `requests` table and keeps the full record
+as JSON in `payload`, so `segments`, `usage`, `costs`, `tags`, `errors`, and `budgets` stay
+normalized only in the design. Applied now: WAL plus a five-second busy timeout, `PRAGMA
+user_version` gated migration (replacing the `ALTER TABLE` probe that swallowed failures), UTC
+normalized `started_at` text so ordering equals time ordering, and indexes on `started_at`,
+`session_id + started_at`, `model`, `provider`, and `status`. The `feature`, `tenant_hash`, and
+`cost_total` indexes need columns the record does not carry yet. `runesvaner index` (JSONL to
+SQLite) is not implemented.
+
 ### 9.3 Consistency
 
 - SQLite for libraries/in-app is the default source of truth; JSONL is the CLI AOT default; the two are interchangeable.
