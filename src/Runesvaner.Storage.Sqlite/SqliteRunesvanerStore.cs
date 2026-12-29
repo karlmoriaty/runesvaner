@@ -290,7 +290,9 @@ public sealed class SqliteRunesvanerStore : IRunesvanerStore, IRunesvanerQuerySt
         Execute(
             """
             UPDATE requests
-            SET session_id = json_extract(payload, '$.sessionId')
+            SET session_id = coalesce(
+                json_extract(payload, '$.SessionId'),
+                json_extract(payload, '$.sessionId'))
             WHERE session_id IS NULL;
             """);
 
