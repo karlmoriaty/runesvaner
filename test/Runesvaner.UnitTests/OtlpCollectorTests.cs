@@ -10,9 +10,25 @@ namespace Runesvaner.UnitTests;
 
 public sealed class OtlpCollectorTests
 {
+    private static readonly string[] EnvironmentKeys =
+    [
+        "OTEL_TRACES_SAMPLER",
+        "OTEL_TRACES_EXPORTER",
+        "OTEL_METRICS_EXPORTER",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_HEADERS",
+        "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+        "OTEL_EXPORTER_OTLP_METRICS_HEADERS",
+        "OTEL_RESOURCE_ATTRIBUTES",
+        "OTEL_SERVICE_NAME",
+    ];
+
     [Fact]
-    public async Task Exporter_SendsTracesToHttpCollectorWithGenAiFields()
+    public async Task Exporter_SendsTracesToHttpCollectorWithGenAIFields()
     {
+        using var hermetic = new HermeticOtelEnvironment();
         await using var collector = new OtlpCollector();
 
         await using var exporter = RunesvanerOpenTelemetryExporter.Create(options =>
@@ -42,6 +58,116 @@ public sealed class OtlpCollectorTests
         Assert.Contains("chat", payload, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// The OTLP exporter uses a configured path verbatim, so one endpoint value must not be
+    /// handed to both signals or metric payloads land on the trace path.
+    /// </summary>
+    [Fact]
+    public async Task Exporter_RoutesTracesAndMetricsToTheirOwnPaths()
+    {
+        using var hermetic = new HermeticOtelEnvironment();
+        await using var collector = new OtlpCollector();
+
+        await using var exporter = RunesvanerOpenTelemetryExporter.Create(options =>
+        {
+            options.Endpoint = new Uri($"http://127.0.0.1:{collector.Port}/v1/traces");
+            options.Protocol = OtlpExportProtocol.HttpProtobuf;
+        });
+
+        exporter.Export(CreateRecord());
+
+        await exporter.DisposeAsync();
+
+        var traces = Encoding.UTF8.GetString(await collector.TraceBody.WaitAsync(
+            TimeSpan.FromSeconds(10),
+            TestContext.Current.CancellationToken));
+        var metrics = Encoding.UTF8.GetString(await collector.MetricBody.WaitAsync(
+            TimeSpan.FromSeconds(10),
+            TestContext.Current.CancellationToken));
+
+        Assert.Contains("runesvaner.segment.kind", traces, StringComparison.Ordinal);
+        Assert.DoesNotContain("runesvaner.segment.kind", metrics, StringComparison.Ordinal);
+
+        Assert.Contains("runesvaner.ai.request.duration", metrics, StringComparison.Ordinal);
+        Assert.DoesNotContain("runesvaner.ai.request.duration", traces, StringComparison.Ordinal);
+    }
+
+    /// <summary>Collectors behind a reverse proxy are commonly mounted on a subpath.</summary>
+    [Fact]
+    public async Task Exporter_KeepsTheGatewayPrefixForEachSignal()
+    {
+        using var hermetic = new HermeticOtelEnvironment();
+        await using var collector = new OtlpCollector();
+
+        await using var exporter = RunesvanerOpenTelemetryExporter.Create(options =>
+        {
+            options.Endpoint = new Uri($"http://127.0.0.1:{collector.Port}/otlp/v1/traces");
+            options.Protocol = OtlpExportProtocol.HttpProtobuf;
+        });
+
+        exporter.Export(CreateRecord());
+
+        await exporter.DisposeAsync();
+
+        var traces = Encoding.UTF8.GetString(await collector.BodyFor("/otlp/v1/traces").WaitAsync(
+            TimeSpan.FromSeconds(10),
+            TestContext.Current.CancellationToken));
+        var metrics = Encoding.UTF8.GetString(await collector.BodyFor("/otlp/v1/metrics").WaitAsync(
+            TimeSpan.FromSeconds(10),
+            TestContext.Current.CancellationToken));
+
+        Assert.Contains("runesvaner.segment.kind", traces, StringComparison.Ordinal);
+        Assert.Contains("runesvaner.ai.cost", metrics, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Exporter_SendsRecordsToAPlainCollectorEndpointOnDefaultPaths()
+    {
+        using var hermetic = new HermeticOtelEnvironment();
+        await using var collector = new OtlpCollector();
+
+        await using var exporter = RunesvanerOpenTelemetryExporter.Create(options =>
+        {
+            options.Endpoint = new Uri($"http://127.0.0.1:{collector.Port}");
+            options.Protocol = OtlpExportProtocol.HttpProtobuf;
+        });
+
+        exporter.Export(CreateRecord());
+
+        await exporter.DisposeAsync();
+
+        var traces = Encoding.UTF8.GetString(await collector.TraceBody.WaitAsync(
+            TimeSpan.FromSeconds(10),
+            TestContext.Current.CancellationToken));
+
+        Assert.Contains("otel-1", traces, StringComparison.Ordinal);
+    }
+
+    /// <summary>Keeps a host-level OpenTelemetry configuration from deciding the outcome.</summary>
+    private sealed class HermeticOtelEnvironment : IDisposable
+    {
+        private readonly Dictionary<string, string?> _previous = [];
+
+        public HermeticOtelEnvironment()
+        {
+            foreach (var key in EnvironmentKeys)
+            {
+                _previous[key] = Environment.GetEnvironmentVariable(key);
+                Environment.SetEnvironmentVariable(key, null);
+            }
+
+            Environment.SetEnvironmentVariable("OTEL_TRACES_SAMPLER", "always_on");
+        }
+
+        public void Dispose()
+        {
+            foreach (var (key, value) in _previous)
+            {
+                Environment.SetEnvironmentVariable(key, value);
+            }
+        }
+    }
+
     private static RunesvanerRequestRecord CreateRecord() => new(
         "runesvaner.request.v1",
         "otel-1",
@@ -66,8 +192,8 @@ public sealed class OtlpCollectorTests
         private readonly TcpListener _listener;
         private readonly CancellationTokenSource _stop = new();
         private readonly Task _loop;
-        private readonly TaskCompletionSource<byte[]> _traces =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, TaskCompletionSource<byte[]>> _bodies =
+            new(StringComparer.OrdinalIgnoreCase);
 
         public OtlpCollector()
         {
@@ -79,7 +205,12 @@ public sealed class OtlpCollectorTests
 
         public int Port { get; }
 
-        public Task<byte[]> TraceBody => _traces.Task;
+        public Task<byte[]> TraceBody => BodyFor("/v1/traces");
+
+        public Task<byte[]> MetricBody => BodyFor("/v1/metrics");
+
+        public Task<byte[]> BodyFor(string path)
+            => _bodies.GetOrAdd(path, _ => new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
 
         public async ValueTask DisposeAsync()
         {
@@ -128,10 +259,10 @@ public sealed class OtlpCollectorTests
             {
                 var (path, body) = await ReadRequestAsync(stream).ConfigureAwait(false);
 
-                if (path.Contains("/v1/traces", StringComparison.OrdinalIgnoreCase))
-                {
-                    _traces.TrySetResult(body);
-                }
+                _bodies.GetOrAdd(
+                    path,
+                    _ => new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously))
+                    .TrySetResult(body);
 
                 const string response =
                     "HTTP/1.1 200 OK\r\nContent-Type: application/x-protobuf\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -172,7 +303,7 @@ public sealed class OtlpCollectorTests
             }
 
             var firstLine = headers[..headers.IndexOf("\r\n", StringComparison.Ordinal)];
-            var path = firstLine.Split(' ')[1];
+            var path = firstLine.Split(' ')[1].Split('?')[0];
             var contentLength = ParseContentLength(headers);
             var body = new byte[contentLength];
             var bodyOffset = headerEnd + 4;
@@ -187,7 +318,9 @@ public sealed class OtlpCollectorTests
 
                 if (read == 0)
                 {
-                    break;
+                    // A truncated body would make every substring assertion below unreliable.
+                    throw new InvalidOperationException(
+                        $"Collector read {available} of {contentLength} declared bytes.");
                 }
 
                 available += read;
