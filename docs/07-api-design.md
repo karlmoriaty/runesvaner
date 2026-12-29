@@ -347,6 +347,28 @@ Design intent:
 
 SQLite implements both (default); JSONL implements write and import (fallback/interchange). Studio depends on `IRunesvanerQueryStore`.
 
+### 6.1 Attribution and estimation
+
+`RunesvanerAttribution.Resolve` merges a decorator configuration with a per-request option bag
+(`ChatOptions.AdditionalProperties`). Known keys:
+
+| Key | Effect |
+| --- | --- |
+| `runesvaner.provider` | provider used for the price lookup |
+| `runesvaner.endpoint` | endpoint tag, normalized (query and fragment discarded) |
+| `runesvaner.feature` | `feature` tag, which budget thresholds group by |
+| `runesvaner.prompt_version` | `prompt_version` tag |
+| `runesvaner.tag.<name>` | any other low-cardinality tag |
+
+The recorder adds `app`, `environment`, and `endpoint` from `RunesvanerOptions` when the caller did not,
+defaulting `RunesvanerRequestInfo.Provider` the same way, so an integration that passes no attribution
+still produces a priceable record.
+
+`IRunesvanerTokenEstimator` fills token counts a provider omitted. It is off by default
+(`RunesvanerOptions.TokenEstimator` is null), an estimate never overwrites a reported count, cached and
+reasoning counts are never estimated, and the resulting `usage.source` is `estimated` or `mixed` with the
+estimator version recorded in the `tokens.estimator` tag (docs/06-observability-model.md §6).
+
 Shipped shape (0.3): the write and read members are `WriteAsync` / `FlushAsync` and
 `ReadRequestsAsync(sessionId, limit)` / `GetRequestAsync` / `ReadSessionsAsync`. Paged and filtered
 reads take a `RunesvanerQueryFilter`:

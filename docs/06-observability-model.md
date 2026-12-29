@@ -168,7 +168,9 @@ Rationale for ULID: time-sortable, string-safe, and requires no database sequenc
 Rules:
 
 - Prefer usage returned by the provider.
-- When missing, if local token estimation is enabled, mark `estimated=true` and the `estimator` version.
+- When missing, if local token estimation is enabled, mark `estimated=true` and the `estimator` version. (implemented: `IRunesvanerTokenEstimator`, `RunesvanerOptions.TokenEstimator`, tag
+  `tokens.estimator`; estimated counts never replace provider-reported counts, and cached/reasoning are
+  never estimated)
 - Do not add `reasoning_tokens` and `output_tokens` together; record them according to provider semantics.
 - Cached tokens are a subset of input and do not additionally increase total input.
 

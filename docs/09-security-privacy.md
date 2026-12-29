@@ -190,7 +190,10 @@ Not exported by default:
 
 - Prompt / Completion original text.
 - `user_id` original text.
-- Raw URL (may contain query parameters).
+- Raw URL (may contain query parameters). (`RunesvanerAttribution.NormalizeEndpoint` stores scheme + host + path only, so an
+  `?api-key=` or an encoded prompt in the query never reaches storage.) When token estimation is enabled
+  the prompt and completion text are read to count characters and are not retained; storage keeps counts
+  and the `tokens.estimator` version.
 - Raw exception messages.
 
 ### 6.3 Third-party compatibility
