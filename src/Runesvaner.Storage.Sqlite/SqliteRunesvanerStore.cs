@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
@@ -8,6 +9,8 @@ namespace Runesvaner.Storage.Sqlite;
 public sealed class SqliteRunesvanerStore : IRunesvanerStore, IRunesvanerQueryStore, IDisposable
 {
     private const int PruneInterval = 64;
+    private const int SchemaVersion = 2;
+    private const int BusyTimeoutMilliseconds = 5000;
 
     private readonly SqliteConnection _connection;
     private readonly object _gate = new();
@@ -30,30 +33,21 @@ public sealed class SqliteRunesvanerStore : IRunesvanerStore, IRunesvanerQuerySt
         _databasePath = fullPath;
         _retentionDays = options?.RetentionDays ?? 0;
         _maxStorageBytes = options?.MaxStorageBytes ?? 0;
-        _connection = new SqliteConnection($"Data Source={fullPath};Pooling=False");
+
+        var settings = new SqliteConnectionStringBuilder
+        {
+            DataSource = fullPath,
+            Pooling = false,
+        };
+        _connection = new SqliteConnection(settings.ToString());
         _connection.Open();
 
-        using (var command = _connection.CreateCommand())
-        {
-            command.CommandText =
-                """
-                CREATE TABLE IF NOT EXISTS requests (
-                    id TEXT PRIMARY KEY,
-                    started_at TEXT NOT NULL,
-                    session_id TEXT NULL,
-                    operation TEXT NOT NULL,
-                    provider TEXT NULL,
-                    model TEXT NULL,
-                    status TEXT NOT NULL,
-                    duration_us INTEGER NOT NULL,
-                    ttft_us INTEGER NULL,
-                    payload TEXT NOT NULL
-                );
-                """;
-            command.ExecuteNonQuery();
-        }
+        // WAL lets a reader keep going while the recorder writes; busy_timeout keeps a brief
+        // write collision from surfacing as SQLITE_BUSY when Studio opens the same file.
+        Execute("PRAGMA journal_mode = WAL;");
+        Execute($"PRAGMA busy_timeout = {BusyTimeoutMilliseconds};");
 
-        MigrateSessionColumn();
+        EnsureSchema();
         RunesvanerFileSecurity.RestrictFile(fullPath);
     }
 
@@ -72,7 +66,7 @@ public sealed class SqliteRunesvanerStore : IRunesvanerStore, IRunesvanerQuerySt
                 VALUES ($id, $started_at, $session_id, $operation, $provider, $model, $status, $duration_us, $ttft_us, $payload);
                 """;
             command.Parameters.AddWithValue("$id", record.RequestId);
-            command.Parameters.AddWithValue("$started_at", record.StartedAtUtc.ToString("O"));
+            command.Parameters.AddWithValue("$started_at", FormatTimestamp(record.StartedAtUtc));
             command.Parameters.AddWithValue("$session_id", (object?)record.SessionId ?? DBNull.Value);
             command.Parameters.AddWithValue("$operation", record.Operation);
             command.Parameters.AddWithValue("$provider", (object?)record.Provider ?? DBNull.Value);
@@ -139,6 +133,73 @@ public sealed class SqliteRunesvanerStore : IRunesvanerStore, IRunesvanerQuerySt
         }
     }
 
+    /// <summary>Reads a filtered page in one query; every predicate is a column.</summary>
+    public ValueTask<IReadOnlyList<RunesvanerRequestRecord>> ReadRequestsAsync(
+        RunesvanerQueryFilter filter,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(filter);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            var sql = new StringBuilder("SELECT payload FROM requests WHERE 1 = 1");
+
+            if (!string.IsNullOrEmpty(filter.SessionId))
+            {
+                sql.Append(" AND session_id = $session");
+                command.Parameters.AddWithValue("$session", filter.SessionId);
+            }
+
+            if (!string.IsNullOrWhiteSpace(filter.Status))
+            {
+                sql.Append(" AND status = $status COLLATE NOCASE");
+                command.Parameters.AddWithValue("$status", filter.Status);
+            }
+
+            if (!string.IsNullOrWhiteSpace(filter.Model))
+            {
+                sql.Append(" AND model = $model COLLATE NOCASE");
+                command.Parameters.AddWithValue("$model", filter.Model);
+            }
+
+            if (!string.IsNullOrWhiteSpace(filter.Provider))
+            {
+                sql.Append(" AND provider = $provider COLLATE NOCASE");
+                command.Parameters.AddWithValue("$provider", filter.Provider);
+            }
+
+            if (filter.FromUtc is { } from)
+            {
+                sql.Append(" AND started_at >= $from");
+                command.Parameters.AddWithValue("$from", FormatTimestamp(from));
+            }
+
+            if (filter.ToUtc is { } to)
+            {
+                sql.Append(" AND started_at <= $to");
+                command.Parameters.AddWithValue("$to", FormatTimestamp(to));
+            }
+
+            if (filter.AfterStartedAtUtc is { } after)
+            {
+                // Keyset paging: the tiebreaker keeps rows with an identical start time ordered.
+                sql.Append(" AND (started_at < $after OR (started_at = $after AND id < $afterId))");
+                command.Parameters.AddWithValue("$after", FormatTimestamp(after));
+                command.Parameters.AddWithValue(
+                    "$afterId",
+                    string.IsNullOrEmpty(filter.AfterRequestId) ? string.Empty : filter.AfterRequestId);
+            }
+
+            sql.Append(" ORDER BY started_at DESC, id DESC LIMIT $limit;");
+            command.Parameters.AddWithValue("$limit", Math.Max(1, filter.Limit));
+            command.CommandText = sql.ToString();
+
+            return new ValueTask<IReadOnlyList<RunesvanerRequestRecord>>(ReadPayloads(command));
+        }
+    }
+
     /// <summary>Reads one record by primary key.</summary>
     public ValueTask<RunesvanerRequestRecord?> GetRequestAsync(
         string requestId,
@@ -177,34 +238,145 @@ public sealed class SqliteRunesvanerStore : IRunesvanerStore, IRunesvanerQuerySt
     public void Dispose()
         => _connection.Dispose();
 
-    private void MigrateSessionColumn()
+    private void EnsureSchema()
     {
-        using var alter = _connection.CreateCommand();
-        alter.CommandText = "ALTER TABLE requests ADD COLUMN session_id TEXT NULL;";
+        Execute(
+            """
+            CREATE TABLE IF NOT EXISTS requests (
+                id TEXT PRIMARY KEY,
+                started_at TEXT NOT NULL,
+                session_id TEXT NULL,
+                operation TEXT NOT NULL,
+                provider TEXT NULL,
+                model TEXT NULL,
+                status TEXT NOT NULL,
+                duration_us INTEGER NOT NULL,
+                ttft_us INTEGER NULL,
+                payload TEXT NOT NULL
+            );
+            """);
 
-        try
+        if (ReadSchemaVersion() >= SchemaVersion)
         {
-            alter.ExecuteNonQuery();
-        }
-        catch (SqliteException)
-        {
+            return;
         }
 
-        using var backfill = _connection.CreateCommand();
-        backfill.CommandText =
+        using var migration = _connection.CreateCommand();
+        migration.CommandText = $"PRAGMA user_version = {SchemaVersion};";
+
+        Execute("BEGIN IMMEDIATE;");
+
+        if (!ReadColumnNames().Contains("session_id", StringComparer.OrdinalIgnoreCase))
+        {
+            Execute("ALTER TABLE requests ADD COLUMN session_id TEXT NULL;");
+        }
+
+        NormalizeStoredTimestamps();
+
+        Execute(
             """
             UPDATE requests
             SET session_id = json_extract(payload, '$.sessionId')
             WHERE session_id IS NULL;
-            """;
+            """);
 
-        try
+        // Index names follow docs/05-technical-design.md §9.2. The feature, tenant_hash, and
+        // cost_total indexes from that list need columns the record does not store yet.
+        Execute("CREATE INDEX IF NOT EXISTS requests_started_at ON requests(started_at DESC);");
+        Execute(
+            """
+            CREATE INDEX IF NOT EXISTS requests_session_started
+                ON requests(session_id, started_at DESC);
+            """);
+        Execute("CREATE INDEX IF NOT EXISTS requests_model ON requests(model COLLATE NOCASE);");
+        Execute("CREATE INDEX IF NOT EXISTS requests_provider ON requests(provider COLLATE NOCASE);");
+        Execute("CREATE INDEX IF NOT EXISTS requests_status ON requests(status COLLATE NOCASE);");
+
+        migration.CommandText = $"PRAGMA user_version = {SchemaVersion};";
+        migration.ExecuteNonQuery();
+        Execute("COMMIT;");
+    }
+
+    private int ReadSchemaVersion()
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = "PRAGMA user_version;";
+        return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+    }
+
+    private List<string> ReadColumnNames()
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = "PRAGMA table_info(requests);";
+
+        var names = new List<string>();
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
         {
-            backfill.ExecuteNonQuery();
+            names.Add(reader.GetString(1));
         }
-        catch (SqliteException)
+
+        return names;
+    }
+
+    /// <summary>
+    /// Rewrites rows written before offsets were normalized. Text ordering only matches time
+    /// ordering while every stored value uses the same zero offset.
+    /// </summary>
+    private void NormalizeStoredTimestamps()
+    {
+        var stale = new List<(string Id, string StartedAt)>();
+
+        using (var scan = _connection.CreateCommand())
         {
+            scan.CommandText = "SELECT id, started_at FROM requests;";
+            using var reader = scan.ExecuteReader();
+            while (reader.Read())
+            {
+                var startedAt = reader.GetString(1);
+                if (!UsesUtcSuffix(startedAt))
+                {
+                    stale.Add((reader.GetString(0), startedAt));
+                }
+            }
         }
+
+        if (stale.Count == 0)
+        {
+            return;
+        }
+
+        using var update = _connection.CreateCommand();
+        update.CommandText = "UPDATE requests SET started_at = $started_at WHERE id = $id;";
+        var startedParameter = new SqliteParameter("$started_at", SqliteType.Text);
+        var idParameter = new SqliteParameter("$id", SqliteType.Text);
+        update.Parameters.Add(startedParameter);
+        update.Parameters.Add(idParameter);
+
+        foreach (var (id, startedAt) in stale)
+        {
+            if (!DateTimeOffset.TryParse(startedAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var value))
+            {
+                continue;
+            }
+
+            startedParameter.Value = FormatTimestamp(value);
+            idParameter.Value = id;
+            update.ExecuteNonQuery();
+        }
+    }
+
+    private static bool UsesUtcSuffix(string stored)
+        => stored.EndsWith("+00:00", StringComparison.Ordinal) || stored.EndsWith('Z');
+
+    private static string FormatTimestamp(DateTimeOffset startedAtUtc)
+        => startedAtUtc.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
+
+    private void Execute(string commandText)
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = commandText;
+        command.ExecuteNonQuery();
     }
 
     private static List<RunesvanerRequestRecord> ReadPayloads(SqliteCommand command)
@@ -239,9 +411,7 @@ public sealed class SqliteRunesvanerStore : IRunesvanerStore, IRunesvanerQuerySt
     {
         if (_retentionDays > 0)
         {
-            var cutoff = DateTimeOffset.UtcNow
-                .AddDays(-_retentionDays)
-                .ToString("O", CultureInfo.InvariantCulture);
+            var cutoff = FormatTimestamp(DateTimeOffset.UtcNow.AddDays(-_retentionDays));
 
             using var command = _connection.CreateCommand();
             command.CommandText = "DELETE FROM requests WHERE started_at < $cutoff;";

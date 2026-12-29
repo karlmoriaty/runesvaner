@@ -9,6 +9,33 @@ public interface IRunesvanerQueryStore
         int limit,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Reads the records matching the filter, newest first.</summary>
+    /// <remarks>
+    /// The default implementation reads through
+    /// <see cref="ReadRequestsAsync(string, int, CancellationToken)"/> and applies the remaining
+    /// predicates in memory. Stores that keep the filtered fields as columns should override this
+    /// method so the whole filter becomes a single query.
+    /// </remarks>
+    public ValueTask<IReadOnlyList<RunesvanerRequestRecord>> ReadRequestsAsync(
+        RunesvanerQueryFilter filter,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(filter);
+        return ReadInMemoryAsync(this, filter, cancellationToken);
+    }
+
+    private static async ValueTask<IReadOnlyList<RunesvanerRequestRecord>> ReadInMemoryAsync(
+        IRunesvanerQueryStore store,
+        RunesvanerQueryFilter filter,
+        CancellationToken cancellationToken)
+    {
+        var records = await store
+            .ReadRequestsAsync(filter.SessionId, int.MaxValue, cancellationToken)
+            .ConfigureAwait(false);
+
+        return filter.Apply(records);
+    }
+
     /// <summary>Reads one request by identifier, or null when it does not exist.</summary>
     ValueTask<RunesvanerRequestRecord?> GetRequestAsync(
         string requestId,
