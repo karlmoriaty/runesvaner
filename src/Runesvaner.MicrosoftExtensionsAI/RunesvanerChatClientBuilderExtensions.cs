@@ -12,13 +12,15 @@ public static class RunesvanerChatClientBuilderExtensions
     /// <param name="endpoint">Endpoint recorded with each call, stripped of its query.</param>
     /// <param name="tags">Tags attached to every recorded call.</param>
     /// <param name="estimator">Estimates token counts the provider omitted.</param>
+    /// <param name="multimodal">How much multimodal usage to read from the provider report.</param>
     public static ChatClientBuilder UseRunesvaner(
         this ChatClientBuilder builder,
         IRunesvanerRecorder recorder,
         string? provider = null,
         string? endpoint = null,
         IReadOnlyDictionary<string, string>? tags = null,
-        IRunesvanerTokenEstimator? estimator = null)
+        IRunesvanerTokenEstimator? estimator = null,
+        MultimodalUsageMode multimodal = MultimodalUsageMode.AdditionalCounts)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(recorder);
@@ -29,7 +31,8 @@ public static class RunesvanerChatClientBuilderExtensions
             estimator: estimator,
             provider: provider,
             endpoint: endpoint,
-            tags: tags));
+            tags: tags,
+            multimodal: multimodal));
     }
 
     /// <summary>Adds recording and resolves the recorder from dependency injection.</summary>
@@ -51,7 +54,8 @@ public static class RunesvanerChatClientBuilderExtensions
                 options?.ContentCapture ?? ContentCaptureMode.None,
                 provider: string.IsNullOrEmpty(options?.Provider) ? null : options!.Provider,
                 endpoint: options?.Endpoint,
-                estimator: options?.TokenEstimator);
+                estimator: options?.TokenEstimator,
+                multimodal: options?.MultimodalUsage ?? MultimodalUsageMode.AdditionalCounts);
         });
     }
 }

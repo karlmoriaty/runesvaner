@@ -17,6 +17,7 @@ public sealed class RunesvanerChatClient : IChatClient
     private readonly string? _endpoint;
     private readonly IReadOnlyDictionary<string, string>? _tags;
     private readonly IRunesvanerTokenEstimator? _estimator;
+    private readonly MultimodalUsageMode _multimodal;
 
     /// <summary>Creates a recording decorator around an inner chat client.</summary>
     /// <param name="inner">The client to call.</param>
@@ -32,6 +33,7 @@ public sealed class RunesvanerChatClient : IChatClient
     /// </param>
     /// <param name="endpoint">Endpoint recorded with each call, stripped of its query.</param>
     /// <param name="tags">Tags attached to every recorded call.</param>
+    /// <param name="multimodal">How much multimodal usage to read out of the provider report.</param>
     public RunesvanerChatClient(
         IChatClient inner,
         IRunesvanerRecorder recorder,
@@ -40,7 +42,8 @@ public sealed class RunesvanerChatClient : IChatClient
         IRunesvanerTokenEstimator? estimator = null,
         string? provider = null,
         string? endpoint = null,
-        IReadOnlyDictionary<string, string>? tags = null)
+        IReadOnlyDictionary<string, string>? tags = null,
+        MultimodalUsageMode multimodal = MultimodalUsageMode.AdditionalCounts)
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         _recorder = recorder ?? throw new ArgumentNullException(nameof(recorder));
@@ -50,6 +53,7 @@ public sealed class RunesvanerChatClient : IChatClient
         _endpoint = endpoint;
         _tags = tags;
         _estimator = estimator;
+        _multimodal = multimodal;
     }
 
     /// <summary>Sends a non-streaming chat request and records it.</summary>
@@ -91,7 +95,11 @@ public sealed class RunesvanerChatClient : IChatClient
                 request.RecordContent(BuildContent(prompt, response.Text ?? "", _contentCapture));
             }
 
-            var usage = RunesvanerUsageEstimator.Fill(MapUsage(response.Usage), prompt, response.Text, _estimator);
+            var usage = RunesvanerUsageEstimator.Fill(
+                MapUsage(response.Usage, _multimodal),
+                prompt,
+                response.Text,
+                _estimator);
             if (usage is { } measured)
             {
                 request.RecordUsage(measured);
@@ -324,7 +332,10 @@ public sealed class RunesvanerChatClient : IChatClient
         request.RecordContent(BuildContent(prompt, response?.ToString() ?? "", mode));
     }
 
-    private static RunesvanerUsage? MapUsage(UsageDetails? usage)
+    // The typed audio counts are experimental in Microsoft.Extensions.AI (MEAI001). They are reached only
+    // when the caller opts into ExperimentalTypedCounts, and reading them is harmless otherwise.
+#pragma warning disable MEAI001
+    private static RunesvanerUsage? MapUsage(UsageDetails? usage, MultimodalUsageMode mode)
         => usage is null
             ? null
             : new RunesvanerUsage(
@@ -332,7 +343,13 @@ public sealed class RunesvanerChatClient : IChatClient
                 usage.OutputTokenCount,
                 usage.CachedInputTokenCount,
                 usage.ReasoningTokenCount,
-                UsageSource.Provider);
+                UsageSource.Provider,
+                RunesvanerMultimodalUsage.Extract(
+                    usage.AdditionalCounts,
+                    mode,
+                    usage.InputAudioTokenCount,
+                    usage.OutputAudioTokenCount));
+#pragma warning restore MEAI001
 
     // The completion tail is measured here so a stream that never reported usage still yields a cost;
     // the builder holds no more text than the stream has produced so far.
@@ -343,7 +360,7 @@ public sealed class RunesvanerChatClient : IChatClient
         StringBuilder? completion)
     {
         var merged = RunesvanerUsageEstimator.Fill(
-            MapUsage(usage),
+            MapUsage(usage, _multimodal),
             prompt,
             completion?.ToString(),
             _estimator);

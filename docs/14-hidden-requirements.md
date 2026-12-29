@@ -142,7 +142,9 @@
 - **Requirement**: record images/audio in provider units (images, seconds, tokens); mark unknown when they cannot be unified.
 - **Hidden reason**: providers use different billing units.
 - **Consequence if missing**: wrong multimodal costs.
-- **Acceptance**: fields `image_tokens`, `audio_tokens`, `unit`; unknown when not determinable.
+- **Acceptance**: fields `image_tokens`, `audio_tokens`, `unit`; unknown when not determinable. (implemented: `RunesvanerModalUsage` with `RunesvanerUnit`, priced through
+  `RunesvanerModalPricing`; a quantity whose unit is `unknown` is left unpriced and the breakdown becomes
+  `partial` instead of silently cheaper)
 
 ### H-19 Retries and failed billing
 

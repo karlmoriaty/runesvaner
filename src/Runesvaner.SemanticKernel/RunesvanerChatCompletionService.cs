@@ -20,6 +20,7 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
     private readonly ContentCaptureMode _contentCapture;
     private readonly Func<object?, RunesvanerUsage?>? _usageExtractor;
     private readonly IRunesvanerTokenEstimator? _estimator;
+    private readonly MultimodalUsageMode _multimodal;
 
     /// <summary>Creates a recording decorator around a Semantic Kernel chat completion service.</summary>
     /// <param name="inner">The service to call.</param>
@@ -35,6 +36,7 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
     /// when the value carries no usage.
     /// </param>
     /// <param name="estimator">Estimates token counts the connector omitted.</param>
+    /// <param name="multimodal">How much multimodal usage to read from the provider report.</param>
     public RunesvanerChatCompletionService(
         IChatCompletionService inner,
         IRunesvanerRecorder recorder,
@@ -43,7 +45,8 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
         IReadOnlyDictionary<string, string>? tags = null,
         ContentCaptureMode contentCapture = ContentCaptureMode.None,
         Func<object?, RunesvanerUsage?>? usageExtractor = null,
-        IRunesvanerTokenEstimator? estimator = null)
+        IRunesvanerTokenEstimator? estimator = null,
+        MultimodalUsageMode multimodal = MultimodalUsageMode.AdditionalCounts)
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         _recorder = recorder ?? throw new ArgumentNullException(nameof(recorder));
@@ -53,6 +56,7 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
         _contentCapture = contentCapture;
         _usageExtractor = usageExtractor;
         _estimator = estimator;
+        _multimodal = multimodal;
     }
 
     private RunesvanerRequestInfo Info(PromptExecutionSettings? executionSettings, ChatHistory chatHistory)
@@ -108,7 +112,8 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
                         details.OutputTokenCount,
                         details.CachedInputTokenCount,
                         details.ReasoningTokenCount,
-                        UsageSource.Provider);
+                        UsageSource.Provider,
+                        RunesvanerMultimodalUsage.Extract(details.AdditionalCounts, _multimodal));
                 }
 
                 if (_usageExtractor?.Invoke(value) is { } extracted)

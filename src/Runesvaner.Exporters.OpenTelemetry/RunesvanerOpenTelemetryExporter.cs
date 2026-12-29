@@ -176,6 +176,8 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
             AddTokens(usage.OutputTokens, "output", record);
             AddTokens(usage.CachedInputTokens, "cached", record);
             AddTokens(usage.ReasoningTokens, "reasoning", record);
+            AddTokens(usage.Modal.ImageTokens, "image", record);
+            AddTokens(usage.Modal.AudioTokens, "audio", record);
         }
 
         if (record.Cost is { Status: CostStatus.Known, Total: { } total } cost)
@@ -249,6 +251,46 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
                 tags.Add("runesvaner.usage.reasoning_tokens", reasoningTokens);
             }
 
+            if (usage.Modal is { } modal)
+            {
+                // The unit travels with the quantity: a bare number cannot be audited against a bill that
+                // charges per image, per second, and per token for different models.
+                if (modal.ImageTokens is { } imageTokens)
+                {
+                    tags.Add("runesvaner.usage.image_tokens", imageTokens);
+                }
+
+                if (modal.ImageCount is { } imageCount)
+                {
+                    tags.Add("runesvaner.usage.image_count", imageCount);
+                }
+
+                if (modal.ImageTokens is not null || modal.ImageCount is not null)
+                {
+                    tags.Add("runesvaner.usage.image_unit", modal.ImageUnit.ToString().ToLowerInvariant());
+                }
+
+                if (modal.AudioTokens is { } audioTokens)
+                {
+                    tags.Add("runesvaner.usage.audio_tokens", audioTokens);
+                }
+
+                if (modal.AudioSeconds is { } audioSeconds)
+                {
+                    tags.Add("runesvaner.usage.audio_seconds", audioSeconds);
+                }
+
+                if (modal.AudioTokens is not null || modal.AudioSeconds is not null)
+                {
+                    tags.Add("runesvaner.usage.audio_unit", modal.AudioUnit.ToString().ToLowerInvariant());
+                }
+
+                if (modal.Characters is { } characters)
+                {
+                    tags.Add("runesvaner.usage.characters", characters);
+                }
+            }
+
             tags.Add("runesvaner.usage.source", usage.Source.ToString().ToLowerInvariant());
         }
 
@@ -261,6 +303,24 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
             if (cost.Total is { } total)
             {
                 tags.Add("runesvaner.cost.total", (double)total);
+            }
+
+            if (cost.Modal is { } modalCost)
+            {
+                if (modalCost.Image is { } image)
+                {
+                    tags.Add("runesvaner.cost.image", (double)image);
+                }
+
+                if (modalCost.Audio is { } audio)
+                {
+                    tags.Add("runesvaner.cost.audio", (double)audio);
+                }
+
+                if (modalCost.Characters is { } characters)
+                {
+                    tags.Add("runesvaner.cost.characters", (double)characters);
+                }
             }
         }
 

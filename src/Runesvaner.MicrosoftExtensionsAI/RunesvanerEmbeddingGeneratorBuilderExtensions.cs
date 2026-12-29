@@ -12,7 +12,8 @@ public static class RunesvanerEmbeddingGeneratorBuilderExtensions
         string? provider = null,
         string? endpoint = null,
         IReadOnlyDictionary<string, string>? tags = null,
-        IRunesvanerTokenEstimator? estimator = null)
+        IRunesvanerTokenEstimator? estimator = null,
+        MultimodalUsageMode multimodal = MultimodalUsageMode.AdditionalCounts)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(recorder);
@@ -23,7 +24,8 @@ public static class RunesvanerEmbeddingGeneratorBuilderExtensions
             provider,
             endpoint,
             tags,
-            estimator));
+            estimator,
+            multimodal));
         return builder;
     }
 
@@ -46,7 +48,8 @@ public static class RunesvanerEmbeddingGeneratorBuilderExtensions
                 recorder,
                 options?.Provider,
                 options?.Endpoint,
-                estimator: options?.TokenEstimator);
+                estimator: options?.TokenEstimator,
+                multimodal: options?.MultimodalUsage ?? MultimodalUsageMode.AdditionalCounts);
         });
 
         return builder;
