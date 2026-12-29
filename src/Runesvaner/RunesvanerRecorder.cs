@@ -21,7 +21,9 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
         _store = store;
         _options = options ?? new RunesvanerOptions();
         _timeProvider = timeProvider ?? TimeProvider.System;
-        _budget = budget;
+        // The thresholds and the alert callback live on the options, so a recorder built from them has
+        // to own a tracker; taking one by hand still wins.
+        _budget = budget ?? (_options.Budget.NeedsTracking() ? new RunesvanerBudgetTracker(_options.Budget) : null);
         _sessionId = _options.SessionId ?? Guid.NewGuid().ToString("N");
 
         if (_options.SamplingRate is < 0 or > 1)
@@ -67,7 +69,7 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
         return new RunesvanerRequestScope(
             RequestId(),
             _sessionId,
-            info,
+            WithDefaults(info),
             _store,
             _options,
             _timeProvider,
@@ -79,6 +81,27 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
         => _store.FlushAsync(cancellationToken);
 
     private static string RequestId() => Guid.NewGuid().ToString("N");
+
+    /// <summary>
+    /// Applies the application-wide attribution a caller is unlikely to repeat on every scope: the
+    /// provider and endpoint default to the options, which is what lets a record price itself.
+    /// </summary>
+    private RunesvanerRequestInfo WithDefaults(RunesvanerRequestInfo info)
+    {
+        var provider = string.IsNullOrEmpty(info.Provider) ? _options.Provider : info.Provider;
+        var endpoint = RunesvanerAttribution.NormalizeEndpoint(
+            string.IsNullOrEmpty(info.Endpoint) ? _options.Endpoint : info.Endpoint);
+
+        if (string.Equals(provider, info.Provider, StringComparison.Ordinal) &&
+            string.Equals(endpoint, info.Endpoint, StringComparison.Ordinal))
+        {
+            return info;
+        }
+
+        // Tags are deliberately not copied here: integrations add dimensions after the call completes,
+        // and the record reads them at that point.
+        return info with { Provider = provider, Endpoint = endpoint };
+    }
 
     private sealed class NoOpRequest : IRunesvanerRequest
     {
@@ -195,6 +218,8 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
                 segments = _segments.ToArray();
             }
 
+            var tags = CompleteTags(usage);
+
             var cost = CalculateCost(result.ResponseModel, usage);
             var (keep, weight) = EvaluateTailSampling(result, cost);
 
@@ -216,7 +241,7 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
                 result.Status.ToString(),
                 usage,
                 segments,
-                _info.Tags is null ? null : new Dictionary<string, string>(_info.Tags),
+                tags,
                 cost,
                 result.Stream,
                 _sessionId,
@@ -285,6 +310,58 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
             return Random.Shared.NextDouble() < tail.SampleRate
                 ? (true, 1 / tail.SampleRate)
                 : (false, 1);
+        }
+
+        /// <summary>
+        /// Records which estimator produced an estimated token count, so a reader can tell an invoiced
+        /// figure from an approximation without re-deriving it from <c>usage.source</c>.
+        /// </summary>
+        /// <summary>
+        /// Builds the recorded tag set: caller and integration tags, plus the attribution that only the
+        /// recorder knows (application, environment, endpoint) and the estimator version, so a reader can
+        /// tell an invoiced figure from an approximation without dereiving it from usage.source.
+        /// </summary>
+        private Dictionary<string, string>? CompleteTags(RunesvanerUsage? usage)
+        {
+            Dictionary<string, string>? tags = null;
+
+            void Add(string key, string? value)
+            {
+                if (string.IsNullOrEmpty(value))
+                {
+                    return;
+                }
+
+                tags ??= new Dictionary<string, string>(StringComparer.Ordinal);
+                tags[key] = value!;
+            }
+
+            if (_info.Tags is { Count: > 0 } supplied)
+            {
+                tags = new Dictionary<string, string>(supplied, StringComparer.Ordinal);
+            }
+
+            if (!string.IsNullOrEmpty(_options.ApplicationName))
+            {
+                Add("app", _options.ApplicationName);
+            }
+
+            if (!string.IsNullOrEmpty(_options.Environment))
+            {
+                Add("environment", _options.Environment);
+            }
+
+            if (!string.IsNullOrEmpty(_info.Endpoint))
+            {
+                Add("endpoint", _info.Endpoint);
+            }
+
+            if (usage is { Source: UsageSource.Estimated or UsageSource.Mixed })
+            {
+                Add("tokens.estimator", _options.TokenEstimator?.Version);
+            }
+
+            return tags;
         }
 
         private CostBreakdown? CalculateCost(
