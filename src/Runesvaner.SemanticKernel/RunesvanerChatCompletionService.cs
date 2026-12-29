@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Text;
+using Microsoft.Extensions.AI;
 using Microsoft.SemanticKernel;
 using Microsoft.SemanticKernel.ChatCompletion;
 
@@ -8,20 +10,184 @@ namespace Runesvaner.SemanticKernel;
 /// <summary>Semantic Kernel chat completion decorator that records latency and streaming signals.</summary>
 public sealed class RunesvanerChatCompletionService : IChatCompletionService
 {
+    private static readonly string[] UsageMetadataKeys = ["Usage", "usage", "UsageDetails"];
+
     private readonly IChatCompletionService _inner;
     private readonly IRunesvanerRecorder _recorder;
     private readonly string? _provider;
+    private readonly string? _endpoint;
+    private readonly IReadOnlyDictionary<string, string>? _tags;
+    private readonly ContentCaptureMode _contentCapture;
+    private readonly Func<object?, RunesvanerUsage?>? _usageExtractor;
+    private readonly IRunesvanerTokenEstimator? _estimator;
 
     /// <summary>Creates a recording decorator around a Semantic Kernel chat completion service.</summary>
+    /// <param name="inner">The service to call.</param>
+    /// <param name="recorder">The recorder that opens each request scope.</param>
+    /// <param name="provider">Provider used for price lookup.</param>
+    /// <param name="endpoint">Endpoint recorded with each call, stripped of its query.</param>
+    /// <param name="tags">Tags attached to every recorded call.</param>
+    /// <param name="contentCapture">How much prompt and completion text to store.</param>
+    /// <param name="usageExtractor">
+    /// Reads usage from a connector specific metadata object. Semantic Kernel keeps model usage in the
+    /// untyped <see cref="KernelContent.Metadata"/> bag, so connectors that do not report it as
+    /// <see cref="UsageDetails"/> need this seam; it is called with each metadata value and returns null
+    /// when the value carries no usage.
+    /// </param>
+    /// <param name="estimator">Estimates token counts the connector omitted.</param>
     public RunesvanerChatCompletionService(
         IChatCompletionService inner,
         IRunesvanerRecorder recorder,
-        string? provider = null)
+        string? provider = null,
+        string? endpoint = null,
+        IReadOnlyDictionary<string, string>? tags = null,
+        ContentCaptureMode contentCapture = ContentCaptureMode.None,
+        Func<object?, RunesvanerUsage?>? usageExtractor = null,
+        IRunesvanerTokenEstimator? estimator = null)
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         _recorder = recorder ?? throw new ArgumentNullException(nameof(recorder));
         _provider = provider;
+        _endpoint = endpoint;
+        _tags = tags;
+        _contentCapture = contentCapture;
+        _usageExtractor = usageExtractor;
+        _estimator = estimator;
     }
+
+    private RunesvanerRequestInfo Info(PromptExecutionSettings? executionSettings, ChatHistory chatHistory)
+    {
+        var defaults = _tags is null
+            ? null
+            : new Dictionary<string, string>(_tags, StringComparer.Ordinal);
+
+        if (chatHistory.Count > 0)
+        {
+            // Chat history size separates a short lookup from a conversation with a long tail, which is
+            // the cheapest explanation available for an input token spike.
+            defaults ??= new Dictionary<string, string>(StringComparer.Ordinal);
+            defaults["history.messages"] = chatHistory.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        // PromptExecutionSettings.ExtensionData is typed with non-null values, so per-call attribution
+        // for Semantic Kernel comes from the decorator configuration instead.
+        var attribution = RunesvanerAttribution.Resolve(_provider, _endpoint, defaults);
+
+        return new RunesvanerRequestInfo(
+            RunesvanerOperation.Chat,
+            attribution.Provider,
+            executionSettings?.ModelId,
+            attribution.Endpoint,
+            attribution.Tags);
+    }
+
+    /// <summary>
+    /// Reads usage from the metadata bags a response carries. Connectors differ on where they put it, so
+    /// the first value that yields usage wins.
+    /// </summary>
+    private RunesvanerUsage? ExtractUsage(IEnumerable<IReadOnlyDictionary<string, object?>?> bags)
+    {
+        foreach (var bag in bags)
+        {
+            if (bag is not { Count: > 0 } metadata)
+            {
+                continue;
+            }
+
+            foreach (var key in UsageMetadataKeys)
+            {
+                if (!metadata.TryGetValue(key, out var value) || value is null)
+                {
+                    continue;
+                }
+
+                if (value is UsageDetails details)
+                {
+                    return new RunesvanerUsage(
+                        details.InputTokenCount,
+                        details.OutputTokenCount,
+                        details.CachedInputTokenCount,
+                        details.ReasoningTokenCount,
+                        UsageSource.Provider);
+                }
+
+                if (_usageExtractor?.Invoke(value) is { } extracted)
+                {
+                    return extracted;
+                }
+            }
+
+            // Some connectors spread the counts over individual metadata keys.
+            if (TryLong(metadata, "input_token_count", out var input) ||
+                TryLong(metadata, "PromptTokens", out input))
+            {
+                _ = TryLong(metadata, "output_token_count", out var output) ||
+                    TryLong(metadata, "CompletionTokens", out output);
+                _ = TryLong(metadata, "cached_read_input_tokens", out var cached);
+
+                return new RunesvanerUsage(input, output, cached, null, UsageSource.Provider);
+            }
+        }
+
+        return null;
+    }
+
+    private static bool TryLong(IReadOnlyDictionary<string, object?> metadata, string key, out long value)
+    {
+        value = 0;
+
+        if (!metadata.TryGetValue(key, out var raw) || raw is null)
+        {
+            return false;
+        }
+
+        switch (raw)
+        {
+            case long l:
+                value = l;
+                return true;
+            case int i:
+                value = i;
+                return true;
+            case string text when long.TryParse(text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var parsed):
+                value = parsed;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static string HistoryText(ChatHistory chatHistory)
+    {
+        var builder = new StringBuilder();
+
+        foreach (var message in chatHistory)
+        {
+            if (!string.IsNullOrEmpty(message.Content))
+            {
+                if (builder.Length > 0)
+                {
+                    builder.Append('\n');
+                }
+
+                builder.Append(message.Content);
+            }
+        }
+
+        return builder.ToString();
+    }
+
+    private static RunesvanerContentCapture CaptureContent(
+        string prompt,
+        string response,
+        ContentCaptureMode mode)
+        => new(
+            prompt.Length,
+            Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(prompt)))[..16],
+            mode == ContentCaptureMode.Full ? prompt : null,
+            response.Length,
+            Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(response)))[..16],
+            mode == ContentCaptureMode.Full ? response : null);
 
     /// <summary>Gets the attributes reported by the inner service.</summary>
     public IReadOnlyDictionary<string, object?> Attributes => _inner.Attributes;
@@ -40,11 +206,11 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
                 .ConfigureAwait(false);
         }
 
-        using var request = _recorder.StartRequest(new RunesvanerRequestInfo(
-            RunesvanerOperation.Chat,
-            _provider,
-            executionSettings?.ModelId,
-            null));
+        var capture = _contentCapture != ContentCaptureMode.None;
+        var measure = capture || _estimator is not null;
+        var prompt = measure ? HistoryText(chatHistory) : null;
+
+        using var request = _recorder.StartRequest(Info(executionSettings, chatHistory));
         using var context = RunesvanerRequestContext.Begin(request);
 
         var started = Stopwatch.GetTimestamp();
@@ -57,6 +223,18 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
 
             var elapsed = Stopwatch.GetElapsedTime(started);
             var durationUs = Microseconds(elapsed);
+            var completion = string.Concat(response.Select(message => message.Content ?? string.Empty));
+
+            if (capture && prompt is not null)
+            {
+                request.RecordContent(CaptureContent(prompt, completion, _contentCapture));
+            }
+
+            var reported = ExtractUsage(response.Select(message => message.Metadata));
+            if (RunesvanerUsageEstimator.Fill(reported, prompt, completion, _estimator) is { } usage)
+            {
+                request.RecordUsage(usage);
+            }
 
             request.RecordSegment(new RunesvanerSegment(
                 SegmentKind.Generation,
@@ -75,6 +253,11 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
         }
         catch (OperationCanceledException)
         {
+            if (capture && prompt is not null)
+            {
+                request.RecordContent(CaptureContent(prompt, string.Empty, _contentCapture));
+            }
+
             request.Complete(new RunesvanerRequestResult(
                 RequestStatus.Cancelled,
                 Microseconds(Stopwatch.GetElapsedTime(started)),
@@ -83,6 +266,11 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
         }
         catch (Exception)
         {
+            if (capture && prompt is not null)
+            {
+                request.RecordContent(CaptureContent(prompt, string.Empty, _contentCapture));
+            }
+
             request.Complete(new RunesvanerRequestResult(
                 RequestStatus.Error,
                 Microseconds(Stopwatch.GetElapsedTime(started)),
@@ -114,16 +302,20 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
             yield break;
         }
 
-        using var request = _recorder.StartRequest(new RunesvanerRequestInfo(
-            RunesvanerOperation.Chat,
-            _provider,
-            executionSettings?.ModelId,
-            null));
+        var capture = _contentCapture != ContentCaptureMode.None;
+        var measure = capture || _estimator is not null;
+        var prompt = measure ? HistoryText(chatHistory) : null;
+        var responseBuilder = measure ? new StringBuilder() : null;
+
+        using var request = _recorder.StartRequest(Info(executionSettings, chatHistory));
         using var context = RunesvanerRequestContext.Begin(request);
 
         var started = Stopwatch.GetTimestamp();
         long? ttftUs = null;
         var chunkCount = 0;
+        var textTimestamps = new List<long>(16);
+        RunesvanerUsage? usage = null;
+        string? finishReason = null;
 
         await using var enumerator = _inner
             .GetStreamingChatMessageContentsAsync(
@@ -148,20 +340,14 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
             }
             catch (OperationCanceledException)
             {
-                request.Complete(new RunesvanerRequestResult(
-                    RequestStatus.Cancelled,
-                    Microseconds(Stopwatch.GetElapsedTime(started)),
-                    ttftUs,
-                    Stream: BuildStats(ttftUs, chunkCount, cancelled: true, interrupted: false)));
+                Finish(started, request, prompt, responseBuilder, usage, ttftUs, textTimestamps, chunkCount,
+                    finishReason, RequestStatus.Cancelled, cancelled: true, interrupted: false);
                 throw;
             }
             catch (Exception)
             {
-                request.Complete(new RunesvanerRequestResult(
-                    RequestStatus.Error,
-                    Microseconds(Stopwatch.GetElapsedTime(started)),
-                    ttftUs,
-                    Stream: BuildStats(ttftUs, chunkCount, cancelled: false, interrupted: true)));
+                Finish(started, request, prompt, responseBuilder, usage, ttftUs, textTimestamps, chunkCount,
+                    finishReason, RequestStatus.Error, cancelled: false, interrupted: true);
                 throw;
             }
 
@@ -169,6 +355,8 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
 
             if (!string.IsNullOrEmpty(update.Content))
             {
+                responseBuilder?.Append(update.Content);
+
                 var nowUs = Microseconds(Stopwatch.GetElapsedTime(started));
 
                 if (ttftUs is null)
@@ -181,35 +369,116 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
                         false,
                         SegmentMeasurement.Stopwatch));
                 }
+
+                textTimestamps.Add(nowUs);
+            }
+
+            usage ??= ExtractUsage([update.Metadata]);
+
+            if (update.Metadata is { } metadata &&
+                metadata.TryGetValue("FinishReason", out var reason) &&
+                reason is not null)
+            {
+                finishReason = reason.ToString();
             }
 
             yield return update;
         }
 
-        request.Complete(new RunesvanerRequestResult(
-            RequestStatus.Ok,
-            Microseconds(Stopwatch.GetElapsedTime(started)),
-            ttftUs,
-            Stream: BuildStats(ttftUs, chunkCount, cancelled: false, interrupted: false)));
+        Finish(started, request, prompt, responseBuilder, usage, ttftUs, textTimestamps, chunkCount,
+            finishReason, RequestStatus.Ok, cancelled: false, interrupted: false);
     }
 
 
-    private static RunesvanerStreamStats BuildStats(
+    /// <summary>
+    /// Records the captured content, the usage with any estimated gaps filled, and the stream summary.
+    /// </summary>
+    private void Finish(
+        long started,
+        IRunesvanerRequest request,
+        string? prompt,
+        StringBuilder? responseBuilder,
+        RunesvanerUsage? usage,
         long? ttftUs,
+        List<long> textTimestamps,
         int chunkCount,
+        string? finishReason,
+        RequestStatus status,
         bool cancelled,
         bool interrupted)
-        => new(
+    {
+        var completion = responseBuilder?.ToString();
+
+        if (_contentCapture != ContentCaptureMode.None && prompt is not null)
+        {
+            request.RecordContent(CaptureContent(prompt, completion ?? string.Empty, _contentCapture));
+        }
+
+        if (RunesvanerUsageEstimator.Fill(usage, prompt, completion, _estimator) is { } measured)
+        {
+            request.RecordUsage(measured);
+        }
+
+        request.Complete(new RunesvanerRequestResult(
+            status,
+            Microseconds(Stopwatch.GetElapsedTime(started)),
+            ttftUs,
+            Stream: BuildStats(ttftUs, textTimestamps, chunkCount, usage, finishReason, cancelled, interrupted)));
+    }
+
+    private static RunesvanerStreamStats BuildStats(
+        long? ttftUs,
+        List<long> textTimestamps,
+        int chunkCount,
+        RunesvanerUsage? usage,
+        string? finishReason,
+        bool cancelled,
+        bool interrupted)
+    {
+        // A single text chunk has no spacing to measure, and claiming an estimated inter-token latency
+        // for it would put a number on the waterfall that was never observed.
+        var (p50, p95) = textTimestamps.Count >= 2 ? Intervals(textTimestamps) : (null, null);
+        double? tokensPerSecond = null;
+
+        if (usage?.OutputTokens is { } outputTokens && textTimestamps.Count >= 2)
+        {
+            var seconds = (textTimestamps[^1] - textTimestamps[0]) / 1_000_000.0;
+            if (seconds > 0)
+            {
+                tokensPerSecond = outputTokens / seconds;
+            }
+        }
+
+        return new RunesvanerStreamStats(
             ttftUs,
             null,
             chunkCount,
-            null,
-            null,
-            ItlEstimated: true,
-            TokensPerSecond: null,
+            p50,
+            p95,
+            ItlEstimated: p50 is not null || p95 is not null,
+            tokensPerSecond,
             cancelled,
             interrupted,
-            FinishReason: null);
+            finishReason);
+    }
+
+    private static (long? P50, long? P95) Intervals(List<long> timestamps)
+    {
+        var gaps = new long[timestamps.Count - 1];
+        for (var i = 0; i < gaps.Length; i++)
+        {
+            gaps[i] = timestamps[i + 1] - timestamps[i];
+        }
+
+        Array.Sort(gaps);
+        return (Percentile(gaps, 0.50), Percentile(gaps, 0.95));
+    }
+
+    private static long? Percentile(long[] sorted, double percentile)
+    {
+        var index = (int)Math.Ceiling(percentile * sorted.Length) - 1;
+        return sorted[Math.Clamp(index, 0, sorted.Length - 1)];
+    }
 
     private static long Microseconds(TimeSpan elapsed) => elapsed.Ticks / 10;
 }

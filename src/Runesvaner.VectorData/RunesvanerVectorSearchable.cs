@@ -120,6 +120,10 @@ public sealed class RunesvanerVectorSearchable<TRecord> : IVectorSearchable<TRec
 
         var elapsed = Microseconds(Stopwatch.GetElapsedTime(started));
 
+        // Returning nothing from a search is the most common cause of a confidently wrong answer, and
+        // a top_k that was never met looks identical to a filled one without this count.
+        tags["vector.hits"] = count.ToString(CultureInfo.InvariantCulture);
+
         request.RecordSegment(new RunesvanerSegment(
             SegmentKind.VectorSearch,
             0,

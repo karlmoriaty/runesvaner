@@ -6,12 +6,30 @@ namespace Runesvaner.MicrosoftExtensionsAI;
 public static class RunesvanerChatClientBuilderExtensions
 {
     /// <summary>Adds recording with an explicit recorder instance.</summary>
-    public static ChatClientBuilder UseRunesvaner(this ChatClientBuilder builder, IRunesvanerRecorder recorder)
+    /// <param name="builder">The builder to extend.</param>
+    /// <param name="recorder">The recorder that opens each request scope.</param>
+    /// <param name="provider">Provider used for price lookup.</param>
+    /// <param name="endpoint">Endpoint recorded with each call, stripped of its query.</param>
+    /// <param name="tags">Tags attached to every recorded call.</param>
+    /// <param name="estimator">Estimates token counts the provider omitted.</param>
+    public static ChatClientBuilder UseRunesvaner(
+        this ChatClientBuilder builder,
+        IRunesvanerRecorder recorder,
+        string? provider = null,
+        string? endpoint = null,
+        IReadOnlyDictionary<string, string>? tags = null,
+        IRunesvanerTokenEstimator? estimator = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(recorder);
 
-        return builder.Use(inner => new RunesvanerChatClient(inner, recorder));
+        return builder.Use(inner => new RunesvanerChatClient(
+            inner,
+            recorder,
+            estimator: estimator,
+            provider: provider,
+            endpoint: endpoint,
+            tags: tags));
     }
 
     /// <summary>Adds recording and resolves the recorder from dependency injection.</summary>
@@ -25,11 +43,15 @@ public static class RunesvanerChatClientBuilderExtensions
                 ?? throw new InvalidOperationException(
                     "IRunesvanerRecorder is not registered. Call AddRunesvaner() before building the chat client.");
 
-            var contentCapture =
-                (services.GetService(typeof(RunesvanerOptions)) as RunesvanerOptions)?.ContentCapture
-                ?? ContentCaptureMode.None;
+            var options = services.GetService(typeof(RunesvanerOptions)) as RunesvanerOptions;
 
-            return new RunesvanerChatClient(inner, recorder, contentCapture);
+            return new RunesvanerChatClient(
+                inner,
+                recorder,
+                options?.ContentCapture ?? ContentCaptureMode.None,
+                provider: string.IsNullOrEmpty(options?.Provider) ? null : options!.Provider,
+                endpoint: options?.Endpoint,
+                estimator: options?.TokenEstimator);
         });
     }
 }

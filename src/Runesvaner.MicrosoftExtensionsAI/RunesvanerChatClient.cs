@@ -13,18 +13,43 @@ public sealed class RunesvanerChatClient : IChatClient
     private readonly IRunesvanerRecorder _recorder;
     private readonly ContentCaptureMode _contentCapture;
     private readonly bool _recordNested;
+    private readonly string? _provider;
+    private readonly string? _endpoint;
+    private readonly IReadOnlyDictionary<string, string>? _tags;
+    private readonly IRunesvanerTokenEstimator? _estimator;
 
     /// <summary>Creates a recording decorator around an inner chat client.</summary>
+    /// <param name="inner">The client to call.</param>
+    /// <param name="recorder">The recorder that opens each request scope.</param>
+    /// <param name="contentCapture">How much prompt and completion text to store.</param>
+    /// <param name="recordNested">Whether to record a call that is already inside a scope.</param>
+    /// <param name="estimator">
+    /// Estimates token counts the provider omitted. Null keeps provider usage as the only source.
+    /// </param>
+    /// <param name="provider">
+    /// Provider used for price lookup. A call may override it through
+    /// <c>ChatOptions.AdditionalProperties</c> with <see cref="RunesvanerAttributionKeys.Provider"/>.
+    /// </param>
+    /// <param name="endpoint">Endpoint recorded with each call, stripped of its query.</param>
+    /// <param name="tags">Tags attached to every recorded call.</param>
     public RunesvanerChatClient(
         IChatClient inner,
         IRunesvanerRecorder recorder,
         ContentCaptureMode contentCapture = ContentCaptureMode.None,
-        bool recordNested = false)
+        bool recordNested = false,
+        IRunesvanerTokenEstimator? estimator = null,
+        string? provider = null,
+        string? endpoint = null,
+        IReadOnlyDictionary<string, string>? tags = null)
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         _recorder = recorder ?? throw new ArgumentNullException(nameof(recorder));
         _contentCapture = contentCapture;
         _recordNested = recordNested;
+        _provider = provider;
+        _endpoint = endpoint;
+        _tags = tags;
+        _estimator = estimator;
     }
 
     /// <summary>Sends a non-streaming chat request and records it.</summary>
@@ -38,15 +63,20 @@ public sealed class RunesvanerChatClient : IChatClient
             return await _inner.GetResponseAsync(messages, options, cancellationToken).ConfigureAwait(false);
         }
 
+        // Measuring token counts needs the prompt length even when no text is stored, so the scope of
+        // the materialization follows whichever of the two is on.
         var capture = _contentCapture != ContentCaptureMode.None;
-        var requestMessages = capture ? Materialize(messages) : messages;
-        var prompt = capture ? PromptText(requestMessages) : null;
+        var measure = capture || _estimator is not null;
+        var requestMessages = measure ? Materialize(messages) : messages;
+        var prompt = measure ? PromptText(requestMessages) : null;
+        var attribution = RunesvanerAttribution.Resolve(_provider, _endpoint, _tags, options?.AdditionalProperties);
 
         using var request = _recorder.StartRequest(new RunesvanerRequestInfo(
             RunesvanerOperation.Chat,
-            null,
+            attribution.Provider,
             options?.ModelId,
-            null));
+            attribution.Endpoint,
+            attribution.Tags));
         using var context = RunesvanerRequestContext.Begin(request);
 
         var started = Stopwatch.GetTimestamp();
@@ -56,19 +86,15 @@ public sealed class RunesvanerChatClient : IChatClient
             var response = await _inner.GetResponseAsync(requestMessages, options, cancellationToken).ConfigureAwait(false);
             var elapsed = Stopwatch.GetElapsedTime(started);
 
-            if (prompt is not null)
+            if (capture && prompt is not null)
             {
                 request.RecordContent(BuildContent(prompt, response.Text ?? "", _contentCapture));
             }
 
-            if (response.Usage is { } usage)
+            var usage = RunesvanerUsageEstimator.Fill(MapUsage(response.Usage), prompt, response.Text, _estimator);
+            if (usage is { } measured)
             {
-                request.RecordUsage(new RunesvanerUsage(
-                    usage.InputTokenCount,
-                    usage.OutputTokenCount,
-                    usage.CachedInputTokenCount,
-                    usage.ReasoningTokenCount,
-                    UsageSource.Provider));
+                request.RecordUsage(measured);
             }
 
             request.RecordSegment(new RunesvanerSegment(
@@ -126,15 +152,18 @@ public sealed class RunesvanerChatClient : IChatClient
         }
 
         var capture = _contentCapture != ContentCaptureMode.None;
-        var requestMessages = capture ? Materialize(messages) : messages;
-        var prompt = capture ? PromptText(requestMessages) : null;
-        var responseBuilder = capture ? new StringBuilder() : null;
+        var measure = capture || _estimator is not null;
+        var requestMessages = measure ? Materialize(messages) : messages;
+        var prompt = measure ? PromptText(requestMessages) : null;
+        var responseBuilder = measure ? new StringBuilder() : null;
+        var attribution = RunesvanerAttribution.Resolve(_provider, _endpoint, _tags, options?.AdditionalProperties);
 
         using var request = _recorder.StartRequest(new RunesvanerRequestInfo(
             RunesvanerOperation.Chat,
-            null,
+            attribution.Provider,
             options?.ModelId,
-            null));
+            attribution.Endpoint,
+            attribution.Tags));
         using var context = RunesvanerRequestContext.Begin(request);
 
         var started = Stopwatch.GetTimestamp();
@@ -163,7 +192,7 @@ public sealed class RunesvanerChatClient : IChatClient
             }
             catch (OperationCanceledException)
             {
-                RecordUsage(request, usage);
+                RecordUsage(request, usage, prompt, responseBuilder);
                 RecordCapture(request, prompt, responseBuilder, _contentCapture);
                 request.Complete(new RunesvanerRequestResult(
                     RequestStatus.Cancelled,
@@ -181,7 +210,7 @@ public sealed class RunesvanerChatClient : IChatClient
             }
             catch (Exception)
             {
-                RecordUsage(request, usage);
+                RecordUsage(request, usage, prompt, responseBuilder);
                 RecordCapture(request, prompt, responseBuilder, _contentCapture);
                 request.Complete(new RunesvanerRequestResult(
                     RequestStatus.Error,
@@ -235,7 +264,7 @@ public sealed class RunesvanerChatClient : IChatClient
             yield return update;
         }
 
-        RecordUsage(request, usage);
+        RecordUsage(request, usage, prompt, responseBuilder);
         RecordCapture(request, prompt, responseBuilder, _contentCapture);
         request.Complete(new RunesvanerRequestResult(
             RequestStatus.Ok,
@@ -295,19 +324,34 @@ public sealed class RunesvanerChatClient : IChatClient
         request.RecordContent(BuildContent(prompt, response?.ToString() ?? "", mode));
     }
 
-    private static void RecordUsage(IRunesvanerRequest request, UsageDetails? usage)
-    {
-        if (usage is null)
-        {
-            return;
-        }
+    private static RunesvanerUsage? MapUsage(UsageDetails? usage)
+        => usage is null
+            ? null
+            : new RunesvanerUsage(
+                usage.InputTokenCount,
+                usage.OutputTokenCount,
+                usage.CachedInputTokenCount,
+                usage.ReasoningTokenCount,
+                UsageSource.Provider);
 
-        request.RecordUsage(new RunesvanerUsage(
-            usage.InputTokenCount,
-            usage.OutputTokenCount,
-            usage.CachedInputTokenCount,
-            usage.ReasoningTokenCount,
-            UsageSource.Provider));
+    // The completion tail is measured here so a stream that never reported usage still yields a cost;
+    // the builder holds no more text than the stream has produced so far.
+    private void RecordUsage(
+        IRunesvanerRequest request,
+        UsageDetails? usage,
+        string? prompt,
+        StringBuilder? completion)
+    {
+        var merged = RunesvanerUsageEstimator.Fill(
+            MapUsage(usage),
+            prompt,
+            completion?.ToString(),
+            _estimator);
+
+        if (merged is { } measured)
+        {
+            request.RecordUsage(measured);
+        }
     }
 
     private static RunesvanerStreamStats BuildStats(
