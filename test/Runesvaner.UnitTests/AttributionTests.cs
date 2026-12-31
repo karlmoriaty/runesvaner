@@ -121,8 +121,8 @@ public sealed class AttributionTests
 
         var record = Assert.Single(await store.ReadRequestsAsync(null, 10, TestContext.Current.CancellationToken));
 
-        Assert.Equal("checkout", record.Tags!["app"]);
-        Assert.Equal("staging", record.Tags!["environment"]);
+        Assert.Equal("checkout", record.Application);
+        Assert.Equal("staging", record.Environment);
         Assert.Equal("https://api.openai.com/v1/chat/completions", record.Tags!["endpoint"]);
         Assert.Equal("characters-v1", record.Tags!["tokens.estimator"]);
     }

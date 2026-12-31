@@ -26,6 +26,10 @@ export type RequestRow = {
   durationUs: number;
   ttftUs: number | null;
   status: string;
+  application: string | null;
+  environment: string | null;
+  tenantHash: string | null;
+  traceId: string | null;
   attempt: number;
   possibleDuplicateBilling: boolean;
   cost: number | null;

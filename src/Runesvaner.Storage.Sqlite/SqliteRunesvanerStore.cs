@@ -9,7 +9,22 @@ namespace Runesvaner.Storage.Sqlite;
 public sealed class SqliteRunesvanerStore : IRunesvanerStore, IRunesvanerQueryStore, IDisposable
 {
     private const int PruneInterval = 64;
-    private const int SchemaVersion = 2;
+    private const int SchemaVersion = 3;
+
+    /// <summary>
+    /// Attribution and trace columns from docs/05-technical-design.md §9.2, added to every database on open so
+    /// one upgrade path covers both fresh and captured files.
+    /// </summary>
+    private static readonly (string Name, string Declaration)[] NewColumns =
+    [
+        ("app", "TEXT NULL"),
+        ("environment", "TEXT NULL"),
+        ("tenant_hash", "TEXT NULL"),
+        ("user_hash", "TEXT NULL"),
+        ("trace_id", "TEXT NULL"),
+        ("feature", "TEXT NULL"),
+        ("cost_total", "REAL NULL"),
+    ];
     private const int BusyTimeoutMilliseconds = 5000;
 
     private readonly SqliteConnection _connection;
@@ -76,8 +91,12 @@ public sealed class SqliteRunesvanerStore : IRunesvanerStore, IRunesvanerQuerySt
             using var command = _connection.CreateCommand();
             command.CommandText =
                 """
-                INSERT INTO requests (id, started_at, session_id, operation, provider, model, status, duration_us, ttft_us, payload)
-                VALUES ($id, $started_at, $session_id, $operation, $provider, $model, $status, $duration_us, $ttft_us, $payload);
+                INSERT INTO requests (
+                    id, started_at, session_id, operation, provider, model, status, duration_us, ttft_us, payload,
+                    app, environment, tenant_hash, user_hash, trace_id, feature, cost_total)
+                VALUES (
+                    $id, $started_at, $session_id, $operation, $provider, $model, $status, $duration_us, $ttft_us, $payload,
+                    $app, $environment, $tenant_hash, $user_hash, $trace_id, $feature, $cost_total);
                 """;
             command.Parameters.AddWithValue("$id", record.RequestId);
             command.Parameters.AddWithValue("$started_at", FormatTimestamp(record.StartedAtUtc));
@@ -89,6 +108,19 @@ public sealed class SqliteRunesvanerStore : IRunesvanerStore, IRunesvanerQuerySt
             command.Parameters.AddWithValue("$duration_us", record.DurationUs);
             command.Parameters.AddWithValue("$ttft_us", record.TtftUs is null ? DBNull.Value : record.TtftUs.Value);
             command.Parameters.AddWithValue("$payload", payload);
+            command.Parameters.AddWithValue("$app", (object?)record.Application ?? DBNull.Value);
+            command.Parameters.AddWithValue("$environment", (object?)record.Environment ?? DBNull.Value);
+            command.Parameters.AddWithValue("$tenant_hash", (object?)record.TenantHash ?? DBNull.Value);
+            command.Parameters.AddWithValue("$user_hash", (object?)record.UserHash ?? DBNull.Value);
+            command.Parameters.AddWithValue("$trace_id", (object?)record.Trace.TraceId ?? DBNull.Value);
+            command.Parameters.AddWithValue(
+                "$feature",
+                record.Tags is { } tags && tags.TryGetValue("feature", out var feature)
+                    ? feature
+                    : DBNull.Value);
+            command.Parameters.AddWithValue(
+                "$cost_total",
+                record.Cost?.Total is { } costTotal ? (double)costTotal : DBNull.Value);
             command.ExecuteNonQuery();
 
             if (++_writes % PruneInterval == 0)
@@ -182,6 +214,50 @@ public sealed class SqliteRunesvanerStore : IRunesvanerStore, IRunesvanerQuerySt
             {
                 sql.Append(" AND provider = $provider COLLATE NOCASE");
                 command.Parameters.AddWithValue("$provider", filter.Provider);
+            }
+
+            if (!string.IsNullOrWhiteSpace(filter.Application))
+            {
+                sql.Append(" AND app = $app COLLATE NOCASE");
+                command.Parameters.AddWithValue("$app", filter.Application);
+            }
+
+            if (!string.IsNullOrWhiteSpace(filter.Environment))
+            {
+                sql.Append(" AND environment = $environment COLLATE NOCASE");
+                command.Parameters.AddWithValue("$environment", filter.Environment);
+            }
+
+            if (!string.IsNullOrWhiteSpace(filter.Feature))
+            {
+                sql.Append(" AND feature = $feature COLLATE NOCASE");
+                command.Parameters.AddWithValue("$feature", filter.Feature);
+            }
+
+            if (!string.IsNullOrWhiteSpace(filter.TenantHash))
+            {
+                sql.Append(" AND tenant_hash = $tenant_hash COLLATE NOCASE");
+                command.Parameters.AddWithValue("$tenant_hash", filter.TenantHash);
+            }
+
+            if (!string.IsNullOrWhiteSpace(filter.TraceId))
+            {
+                // Identifiers are stored lowercase; the caller may paste the upper-case form from a trace
+                // explorer, so compare case-insensitively.
+                sql.Append(" AND trace_id = $trace_id COLLATE NOCASE");
+                command.Parameters.AddWithValue("$trace_id", filter.TraceId);
+            }
+
+            if (filter.MinCost is { } minCost)
+            {
+                sql.Append(" AND cost_total >= $min_cost");
+                command.Parameters.AddWithValue("$min_cost", (double)minCost);
+            }
+
+            if (filter.MaxCost is { } maxCost)
+            {
+                sql.Append(" AND cost_total <= $max_cost");
+                command.Parameters.AddWithValue("$max_cost", (double)maxCost);
             }
 
             if (filter.FromUtc is { } from)
@@ -285,6 +361,16 @@ public sealed class SqliteRunesvanerStore : IRunesvanerStore, IRunesvanerQuerySt
             Execute("ALTER TABLE requests ADD COLUMN session_id TEXT NULL;");
         }
 
+        // Attribution and trace columns from docs/05-technical-design.md §9.2. Adding them here rather than
+        // in CREATE TABLE keeps one upgrade path for databases written by earlier versions.
+        foreach (var column in NewColumns)
+        {
+            if (!ReadColumnNames().Contains(column.Name, StringComparer.OrdinalIgnoreCase))
+            {
+                Execute($"ALTER TABLE requests ADD COLUMN {column.Name} {column.Declaration};");
+            }
+        }
+
         NormalizeStoredTimestamps();
 
         Execute(
@@ -296,8 +382,28 @@ public sealed class SqliteRunesvanerStore : IRunesvanerStore, IRunesvanerQuerySt
             WHERE session_id IS NULL;
             """);
 
-        // Index names follow docs/05-technical-design.md §9.2. The feature, tenant_hash, and
-        // cost_total indexes from that list need columns the record does not store yet.
+        // Older rows carry the values inside the payload only; read them back so filtering and the indexes
+        // below work the same for captured data as for rows written now.
+        Execute(
+            """
+            UPDATE requests
+            SET app = coalesce(app, json_extract(payload, '$.Application')),
+                environment = coalesce(environment, json_extract(payload, '$.Environment')),
+                tenant_hash = coalesce(tenant_hash, json_extract(payload, '$.TenantHash')),
+                user_hash = coalesce(user_hash, json_extract(payload, '$.UserHash')),
+                trace_id = coalesce(trace_id, lower(json_extract(payload, '$.Trace.TraceId'))),
+                feature = coalesce(feature, json_extract(payload, '$.Tags.feature')),
+                cost_total = coalesce(cost_total, json_extract(payload, '$.Cost.Total'))
+            WHERE app IS NULL
+                OR environment IS NULL
+                OR tenant_hash IS NULL
+                OR user_hash IS NULL
+                OR trace_id IS NULL
+                OR feature IS NULL
+                OR cost_total IS NULL;
+            """);
+
+        // Index names follow docs/05-technical-design.md §9.2.
         Execute("CREATE INDEX IF NOT EXISTS requests_started_at ON requests(started_at DESC);");
         Execute(
             """
@@ -307,6 +413,23 @@ public sealed class SqliteRunesvanerStore : IRunesvanerStore, IRunesvanerQuerySt
         Execute("CREATE INDEX IF NOT EXISTS requests_model ON requests(model COLLATE NOCASE);");
         Execute("CREATE INDEX IF NOT EXISTS requests_provider ON requests(provider COLLATE NOCASE);");
         Execute("CREATE INDEX IF NOT EXISTS requests_status ON requests(status COLLATE NOCASE);");
+        Execute("CREATE INDEX IF NOT EXISTS requests_app_started ON requests(app, started_at DESC);");
+        Execute(
+            """
+            CREATE INDEX IF NOT EXISTS requests_environment_started
+                ON requests(environment, started_at DESC);
+            """);
+        Execute(
+            """
+            CREATE INDEX IF NOT EXISTS requests_tenant_started
+                ON requests(tenant_hash, started_at DESC);
+            """);
+        Execute(
+            """
+            CREATE INDEX IF NOT EXISTS requests_feature_started
+                ON requests(feature, started_at DESC);
+            """);
+        Execute("CREATE INDEX IF NOT EXISTS requests_trace ON requests(trace_id);");
 
         migration.CommandText = $"PRAGMA user_version = {SchemaVersion};";
         migration.ExecuteNonQuery();

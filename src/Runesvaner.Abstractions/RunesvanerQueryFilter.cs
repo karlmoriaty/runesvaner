@@ -21,6 +21,27 @@ public sealed record RunesvanerQueryFilter
     /// <summary>Gets the provider to restrict reads to, matched case-insensitively.</summary>
     public string? Provider { get; init; }
 
+    /// <summary>Gets the application name the requests were captured under.</summary>
+    public string? Application { get; init; }
+
+    /// <summary>Gets the environment name the requests were captured under.</summary>
+    public string? Environment { get; init; }
+
+    /// <summary>Gets the <c>feature</c> tag the requests must carry.</summary>
+    public string? Feature { get; init; }
+
+    /// <summary>Gets the hashed tenant identifier the requests must belong to.</summary>
+    public string? TenantHash { get; init; }
+
+    /// <summary>Gets the W3C trace identifier the requests must belong to.</summary>
+    public string? TraceId { get; init; }
+
+    /// <summary>Gets the inclusive lower bound of the recorded total cost.</summary>
+    public decimal? MinCost { get; init; }
+
+    /// <summary>Gets the inclusive upper bound of the recorded total cost.</summary>
+    public decimal? MaxCost { get; init; }
+
     /// <summary>Gets the inclusive lower bound of the request start time.</summary>
     public DateTimeOffset? FromUtc { get; init; }
 
@@ -67,6 +88,48 @@ public sealed record RunesvanerQueryFilter
         {
             selected = selected.Where(record =>
                 string.Equals(record.Provider, Provider, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (!string.IsNullOrWhiteSpace(Application))
+        {
+            selected = selected.Where(record =>
+                string.Equals(record.Application, Application, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (!string.IsNullOrWhiteSpace(Environment))
+        {
+            selected = selected.Where(record =>
+                string.Equals(record.Environment, Environment, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (!string.IsNullOrWhiteSpace(Feature))
+        {
+            selected = selected.Where(record =>
+                record.Tags is { } tags
+                && tags.TryGetValue("feature", out var feature)
+                && string.Equals(feature, Feature, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (!string.IsNullOrWhiteSpace(TenantHash))
+        {
+            selected = selected.Where(record =>
+                string.Equals(record.TenantHash, TenantHash, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (!string.IsNullOrWhiteSpace(TraceId))
+        {
+            selected = selected.Where(record =>
+                string.Equals(record.Trace.TraceId, TraceId, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (MinCost is { } minCost)
+        {
+            selected = selected.Where(record => record.Cost?.Total is { } total && total >= minCost);
+        }
+
+        if (MaxCost is { } maxCost)
+        {
+            selected = selected.Where(record => record.Cost?.Total is { } total && total <= maxCost);
         }
 
         if (FromUtc is { } from)

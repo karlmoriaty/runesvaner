@@ -23,6 +23,16 @@ public static class RunesvanerAttributionKeys
     /// <summary>Labeled as the <c>prompt_version</c> tag.</summary>
     public const string PromptVersion = "runesvaner.prompt_version";
 
+    /// <summary>
+    /// Tenant the call belongs to. The value is never stored as given: the recorder replaces it with a
+    /// truncated, salted SHA-256 (docs/09-security-privacy.md §3.2), so a captured file cannot identify a
+    /// customer by itself.
+    /// </summary>
+    public const string Tenant = "runesvaner.tenant";
+
+    /// <summary>End user the call belongs to, hashed the same way as <see cref="Tenant"/>.</summary>
+    public const string UserId = "runesvaner.user";
+
     /// <summary>Prefix for caller-defined tags; the remainder becomes the tag name.</summary>
     public const string TagPrefix = "runesvaner.tag.";
 }
@@ -81,6 +91,16 @@ public sealed record RunesvanerAttribution(
                     case RunesvanerAttributionKeys.PromptVersion when property.Value is not null:
                         tags ??= [];
                         tags["prompt_version"] = Value(property.Value);
+                        break;
+                    // Tenant and user are kept under their reserved names so the recorder can replace them
+                    // with salted hashes; the raw values must never reach storage.
+                    case RunesvanerAttributionKeys.Tenant when property.Value is not null:
+                        tags ??= [];
+                        tags[RunesvanerAttributionKeys.Tenant] = Value(property.Value);
+                        break;
+                    case RunesvanerAttributionKeys.UserId when property.Value is not null:
+                        tags ??= [];
+                        tags[RunesvanerAttributionKeys.UserId] = Value(property.Value);
                         break;
                     case var key when key is not null &&
                         key.StartsWith(RunesvanerAttributionKeys.TagPrefix, StringComparison.Ordinal) &&

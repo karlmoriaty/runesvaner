@@ -222,7 +222,7 @@
 - **Requirement**: add a process-level salt by default; documentation states "linkable, not anonymous".
 - **Hidden reason**: hashes without a salt can be reversed with rainbow tables.
 - **Consequence if missing**: false anonymity.
-- **Acceptance**: the salt is not exported; hashing tests.
+- **Acceptance**: the salt is not exported; hashing tests. (implemented: salted truncated identifiers plus tests asserting raw identifiers never reach storage. Persisting the salt in a 0600 file is still open, so cross-restart correlation needs an explicit `IdentificationSalt`.)
 
 ### H-29 Local UI token not leaked
 

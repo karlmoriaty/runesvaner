@@ -24,7 +24,26 @@ public sealed record RunesvanerRequestRecord(
     RunesvanerContentCapture? Content = null,
     int Attempt = 1,
     bool PossibleDuplicateBilling = false,
-    double SamplingWeight = 1);
+    double SamplingWeight = 1,
+    string? Application = null,
+    string? Environment = null,
+    string? TenantHash = null,
+    string? UserHash = null,
+    RunesvanerTraceContext Trace = default);
+
+/// <summary>
+/// W3C trace correlation for one request, so a captured call can be joined with the spans of the service and
+/// the agent steps around it (docs/05-technical-design.md §9.2 lists trace_id on the requests row).
+/// Values are lowercase hex as produced by <c>System.Diagnostics</c>; an all-zero identifier is stored as null,
+/// because that is what an absent <see cref="System.Diagnostics.Activity"/> reports.
+/// </summary>
+/// <param name="TraceId">32 hex digit trace identifier.</param>
+/// <param name="SpanId">16 hex digit identifier of the span the request ran under.</param>
+/// <param name="ParentId">16 hex digit identifier of the span that started the trace, when it differs.</param>
+public readonly record struct RunesvanerTraceContext(
+    string? TraceId = null,
+    string? SpanId = null,
+    string? ParentId = null);
 
 /// <summary>Source-generated JSON context for request records and cost breakdowns.</summary>
 [JsonSourceGenerationOptions(WriteIndented = false, UseStringEnumConverter = true)]

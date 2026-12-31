@@ -54,7 +54,7 @@
 | --- | --- | --- |
 | `runesvaner.session_id` | string (ULID) | Session identifier |
 | `runesvaner.request_id` | string (ULID) | Request identifier |
-| `trace_id` | string (W3C 32 hex) | Aligned with OTel |
+| `trace_id` | string (W3C 32 hex) | Aligned with OTel (implemented: captured from `Activity.Current`, stored lowercase on the record, indexed in SQLite, and propagated downstream by `RunesvanerHttpHandler` via `traceparent`) |
 | `span_id` | string (W3C 16 hex) | Aligned with OTel |
 | `runesvaner.parent_request_id` | string | Agent/tool nesting |
 | `runesvaner.attempt` | int | Starts at 1 |

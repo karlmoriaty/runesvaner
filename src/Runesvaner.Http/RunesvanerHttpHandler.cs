@@ -150,6 +150,8 @@ public sealed class RunesvanerHttpHandler : DelegatingHandler
                 () => uploadEnd = Stopwatch.GetTimestamp());
         }
 
+        InjectTraceparent(request);
+
         var response = await base
             .SendAsync(request, cancellationToken)
             .ConfigureAwait(false);
@@ -271,6 +273,40 @@ public sealed class RunesvanerHttpHandler : DelegatingHandler
             failed.ProbablyBilled);
     }
 
+    /// <summary>
+    /// Writes the W3C trace context onto the outgoing request, so the receiving service and any spans it
+    /// produces join this capture instead of starting an unrelated trace
+    /// (docs/05-technical-design.md §9.2, docs/06-observability-model.md §13).
+    /// A header the caller already set is left untouched: that caller owns the trace.
+    /// </summary>
+    private static void InjectTraceparent(HttpRequestMessage request)
+    {
+        if (request.Headers.Contains(TraceparentHeader))
+        {
+            return;
+        }
+
+        var activity = Activity.Current;
+
+        // Only a W3C activity has identifiers that fit the header; hierarchical-format ids cannot be mapped.
+        if (activity is null || activity.IdFormat != ActivityIdFormat.W3C)
+        {
+            return;
+        }
+
+        var sampled = (activity.ActivityTraceFlags & ActivityTraceFlags.Recorded) != 0 ? "01" : "00";
+
+        request.Headers.TryAddWithoutValidation(
+            TraceparentHeader,
+            string.Concat(
+                "00-",
+                activity.TraceId.ToHexString().ToLowerInvariant(),
+                "-",
+                activity.SpanId.ToHexString().ToLowerInvariant(),
+                "-",
+                sampled));
+    }
+
     private static bool TryReadHeader(
         HttpHeaders headers,
         string[] names,
@@ -306,6 +342,8 @@ public sealed class RunesvanerHttpHandler : DelegatingHandler
     }
 
     private static readonly ConditionalWeakTable<IRunesvanerRequest, FailedAttempt> FailedAttempts = new();
+
+    private const string TraceparentHeader = "traceparent";
 
     private static readonly string[] ProviderRequestIdHeaders =
     [
