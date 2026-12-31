@@ -39,6 +39,7 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
     private readonly Counter<long> _cacheHits;
     private readonly Histogram<double> _vectorDuration;
     private readonly Histogram<double> _toolDuration;
+    private readonly Histogram<double> _remainingFraction;
 
     // Created when a collector monitor is attached, so an unwired pipeline publishes nothing.
     private Counter<long>? _collectorDropped;
@@ -63,6 +64,14 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
         _cacheHits = _meter.CreateCounter<long>("runesvaner.ai.cache.hits", "{hit}");
         _vectorDuration = _meter.CreateHistogram<double>("runesvaner.ai.vector.search.duration", "s");
         _toolDuration = _meter.CreateHistogram<double>("runesvaner.ai.tool.duration", "s");
+
+        // How much of the allowance was left when the call was made. A fraction rather than the raw remaining
+        // count, because "307" means nothing without the tier it was measured against, and tiers differ by
+        // model, plan and window.
+        _remainingFraction = _meter.CreateHistogram<double>(
+            "runesvaner.ai.ratelimit.remaining_fraction",
+            "{fraction}",
+            "Remaining allowance divided by the limit the same response reported, for one tier.");
 
         // Collector self-observation is created on demand in ObserveCollector: an always-on gauge would
         // publish a queue length of zero for a pipeline nobody wired up, which reads as "healthy" to an
@@ -270,6 +279,16 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
             _ttft.Record(ttftUs / 1_000_000.0, tags);
         }
 
+        if (record.RateLimit is { } quota
+            && quota.TryRemainingFraction(out var remaining, out _)
+            && remaining is { } fraction)
+        {
+            // Only the ratio is published as a metric; the tier name, the individual counters and the requested
+            // backoff stay on the span, because a label per provider tier would be a new time series every time
+            // a provider adds one (docs/06-observability-model.md §9.2).
+            _remainingFraction.Record(fraction, tags);
+        }
+
         if (record.Usage is { } usage)
         {
             AddTokens(usage.InputTokens, "input", record);
@@ -380,6 +399,38 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
         // The agent-tree link is a span attribute, never a metric label: request identifiers are unbounded
         // (docs/06-observability-model.md §9.2).
         tags = AddIfPresent(tags, "runesvaner.parent_request_id", record.ParentRequestId);
+
+        if (record.RateLimit is { } evidence)
+        {
+            tags.Add("runesvaner.rate_limit.throttled", evidence.Throttled);
+
+            if (evidence.RetryAfter is { } wait)
+            {
+                tags.Add("runesvaner.rate_limit.retry_after_s", Math.Round(wait.TotalSeconds, 3));
+            }
+
+            if (evidence.TryRemainingFraction(out var left, out var tier) && left is { } ratio)
+            {
+                tags.Add("runesvaner.rate_limit.remaining_fraction", Math.Round(ratio, 6));
+                tags.Add("runesvaner.rate_limit.tier", tier);
+            }
+
+            // Per-field attributes rather than one folded summary: which tier the provider reported is the
+            // difference between "throttled" and "throttled on output tokens", and a name is not a label.
+            foreach (var field in evidence.Fields)
+            {
+                object? value = field.Numeric is { } numeric
+                    ? numeric
+                    : field.Duration is { } interval
+                        ? Math.Round(interval.TotalSeconds, 3)
+                        : field.Text;
+
+                if (value is not null)
+                {
+                    tags.Add($"runesvaner.rate_limit.{field.Name}", value);
+                }
+            }
+        }
         tags = AddIfPresent(tags, "gen_ai.provider.name", record.Provider);
         tags = AddIfPresent(tags, "gen_ai.request.model", record.RequestModel);
         tags = AddIfPresent(tags, "gen_ai.response.model", record.ResponseModel);

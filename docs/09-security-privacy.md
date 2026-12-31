@@ -223,6 +223,9 @@ v1 platform scope: Windows 10/11 and Linux; macOS is a non-goal (D-15).
 Exported by default:
 
 - Time, duration, segments, tokens, cost, provider, model, status.
+- Parsed rate-limit readings (`RateLimit`: tier names, limits, remaining counts, reset intervals, `Retry-After`).
+  These are the provider's own quota arithmetic about the caller's plan, not user content, so they are on by
+  default - while the header strings they were derived from stay behind the §3.3 allowlist.
 - `feature`, `tenant_hash`, `prompt_version` (low cardinality, hashed).
 
 Not exported by default:
@@ -234,6 +237,8 @@ Not exported by default:
   the prompt and completion text are read to count characters and are not retained; storage keeps counts
   and the `tokens.estimator` version.
 - Raw exception messages.
+- Raw HTTP headers, including the quota headers above: the stored form is the parsed reading, not the original
+  value (`RunesvanerHeaderPolicy`, §3.3).
 
 ### 6.3 Third-party compatibility
 

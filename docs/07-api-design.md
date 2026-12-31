@@ -371,7 +371,40 @@ Design intent:
         RequestStatus Status,
         long DurationUs,
         long? TtftUs,
-        int Attempt);
+        int Attempt = 1,
+        string? ResponseModel = null,
+        RunesvanerStreamStats? Stream = null,
+        RunesvanerRateLimit? RateLimit = null);   // shipped shape
+
+    public sealed record RunesvanerRateLimitField(
+        string Name,          // header name as the provider spelled it, lowercased
+        long? Numeric,
+        TimeSpan? Duration,
+        string? Text);        // kept when the value is not a number: a claim field is evidence too
+
+    public sealed record RunesvanerRateLimit
+    {
+        public IReadOnlyList<RunesvanerRateLimitField> Fields { get; init; }
+        public TimeSpan? RetryAfter { get; init; }
+        public bool Throttled { get; }
+        public bool HasValues { get; }
+        public bool TryRemainingFraction(out double? fraction, out string tier);
+        public static RunesvanerRateLimit? FromHeaders(IEnumerable<KeyValuePair<string, string?>> headers);
+        public static bool IsRateLimitName(string name);
+    }
+
+    // Evidence an integration learns after the scope opened. Default-implemented, so a recorder written before a
+    // member existed keeps compiling; members added since the sketch: RecordRetry, RecordTag, RecordRateLimit.
+    public interface IRunesvanerEvidenceSink
+    {
+        void RecordRetry(int statusCode, TimeSpan? retryAfter, TimeSpan waited, long failedAtOffsetUs, bool mayBeBilled);
+        void RecordTag(string key, string value);
+        void RecordRateLimit(RunesvanerRateLimit rateLimit) { }
+    }
+
+    // A third-party sink that cannot carry the extra members overrides the two-argument completion instead:
+    //     run.Complete(new RunesvanerRequestResult(..., RateLimit: limit));
+    // that path exists because the default interface implementation cannot store what it never saw.
 
     public enum SegmentMeasurement
     {
@@ -613,6 +646,23 @@ Rules:
 - `IRunesvanerExporter`: batched, suitable for OTLP.
 - No sink by default; the OTLP package registers an exporter.
 - Export failures must not affect business.
+
+---
+
+## 8.5 HTTP transport (implemented)
+
+`RunesvanerHttpHandler` reads quota headers from every response it passes through - both header collections - and
+sends them to the active scope with `RecordRateLimitIfSupported`. The transport already sees these headers to
+detect a retry, so reading them as evidence adds no request, no parse of the body, and no configuration: parsing is
+on as soon as the handler is in the pipeline.
+
+`Retry-After` appears twice, on purpose and for different calls. The retry evidence added in PR #8 records the
+directive of a *failed* attempt next to the wait the client actually took, and only exists when something retried
+inside the scope. `RunesvanerRateLimit.RetryAfter` records the directive of the response the caller received -
+including a 429 that is returned to the application instead of retried, where the retry evidence has nothing to
+say. Comparing the two shows an SDK ignoring or extending what the provider asked for.
+
+When no scope is active the work is skipped, so a handler on an unrelated `HttpClient` still allocates nothing.
 
 ---
 
