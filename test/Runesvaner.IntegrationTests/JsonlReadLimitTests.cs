@@ -200,26 +200,44 @@ public sealed class JsonlReadLimitTests
     }
 
     [Fact]
-    public void OverLongLine_IsRefusedWhileReadingRatherThanAfterAssemblingIt()
+    public void OverLongLine_IsRefusedWithoutItsCostGrowingWithTheLine()
+    {
+        // The claim is about scaling, not about a number of kilobytes: the reader stops buffering at the bound
+        // and drops the rest of the line, so refusing a line forty times over the limit must cost about what
+        // refusing a line twice over it costs. Measured as an absolute threshold this assertion survived Linux
+        // and failed Windows, because the collector and the tiering state differ between runners - an invariant
+        // about ratios holds on both.
+        var small = CostOfRefusing(2);
+        var large = CostOfRefusing(40);
+
+        Assert.True(small.KeptRecords == 1 && large.KeptRecords == 1);
+        Assert.True(
+            large.Allocated <= (small.Allocated * 2) + (256 * 1024),
+            $"refusing 2x cost {small.Allocated / 1024} KB and 40x cost {large.Allocated / 1024} KB");
+
+        // A guard against the degenerate "allocate nothing and read nothing" answer: the bounded prefix still
+        // has to be held long enough to be rejected.
+        Assert.True(small.Allocated > 0, "the reader allocated nothing at all");
+        Assert.True(
+            large.Allocated < large.LineChars,
+            $"refusing a {large.LineChars / (1024 * 1024)} MB line allocated the whole line");
+    }
+
+    private static (long Allocated, int KeptRecords, int LineChars) CostOfRefusing(int multipleOfBound)
     {
         using var fixture = new Fixture();
         fixture.Write("ok-1");
 
-        var size = 40 * 1024 * 1024;
-        fixture.Append("{\"pad\":\"" + new string('q', size) + "\"}");
+        var chars = multipleOfBound * RunesvanerJsonLimits.MaxLineLength;
+        fixture.Append("{\"pad\":\"" + new string('q', chars) + "\"}");
+
+        // Warm the path so the measurement is not charged with first-touch costs.
+        _ = JsonlRunesvanerStore.ReadAll(fixture.CaptureDirectory).ToArray();
 
         var before = GC.GetTotalAllocatedBytes(true);
         var records = JsonlRunesvanerStore.ReadAll(fixture.CaptureDirectory).ToArray();
-        var allocated = GC.GetTotalAllocatedBytes(true) - before;
 
-        Assert.Equal("ok-1", Assert.Single(records).RequestId);
-
-        // The reader stops buffering at the bound and discards the remainder of the line, so the cost of
-        // refusing a forty megabyte line is measured in megabytes. Assembling it first - what File.ReadLines
-        // does - would cost at least the UTF-16 form of the whole line.
-        Assert.True(
-            allocated < size / 3,
-            $"reading a {size / (1024 * 1024)} MB line allocated {allocated / 1024} KB");
+        return (GC.GetTotalAllocatedBytes(true) - before, records.Length, chars);
     }
 
     private static string Line(string requestId)

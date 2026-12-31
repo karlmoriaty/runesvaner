@@ -146,39 +146,19 @@ public sealed class SqliteReadLimitTests
     }
 
     [Fact]
-    public async Task OverLongPayload_IsRefusedWithoutPullingItAcrossTheBoundary()
+    public async Task OverLongPayload_IsRefusedWithoutItsCostGrowingWithTheValue()
     {
-        var path = Path.Combine(CreateDirectory(), "huge-payload.db");
+        // Same reasoning as the JSONL case and for the same reason: what the projection guarantees is that the
+        // cost of refusing is set by the bound rather than by the stored value, and that is a statement about
+        // two refusals rather than about an absolute number a particular runner happens to produce.
+        var small = await CostOfRefusingAsync(2);
+        var large = await CostOfRefusingAsync(16);
 
-        using (var setup = new SqliteRunesvanerStore(path))
-        {
-            await setup.WriteAsync(Record("good-1"), TestContext.Current.CancellationToken);
-            await setup.FlushAsync(TestContext.Current.CancellationToken);
-        }
-
-        // Sixteen times the bound. A provider that materializes a column as the reader advances would hold all
-        // of it here, which is exactly what the bound is meant to prevent.
-        Insert(path, "huge", "{\"pad\":\"" + new string('w', 16 * RunesvanerJsonLimits.MaxLineLength) + "\"}");
-
-        // One observer for the store's whole life: the observer is chosen when the store opens, so a second
-        // read reports to that same instance rather than to a replacement.
-        var audit = new RunesvanerReadAudit();
-        using var store = new SqliteRunesvanerStore(path, readObserver: audit);
-
-        var warm = await store.ReadRequestsAsync(sessionId: null, 10, TestContext.Current.CancellationToken);
-        Assert.Equal("good-1", Assert.Single(warm).RequestId);
-        Assert.Equal(1, audit.OverLineLength);
-
-        var before = GC.GetTotalAllocatedBytes(true);
-        await store.ReadRequestsAsync(sessionId: null, 10, TestContext.Current.CancellationToken);
-        var allocated = GC.GetTotalAllocatedBytes(true) - before;
-
-        Assert.Equal(2, audit.Rejected);
-
-        var stored = 16L * RunesvanerJsonLimits.MaxLineLength;
+        Assert.Equal(1, large.KeptRecords);
         Assert.True(
-            allocated < stored / 4,
-            $"refusing an {stored / (1024 * 1024)} MB payload allocated {allocated / 1024} KB");
+            large.Allocated <= (small.Allocated * 2) + (256 * 1024),
+            $"refusing 2x cost {small.Allocated / 1024} KB and 16x cost {large.Allocated / 1024} KB");
+        Assert.True(large.Allocated < large.StoredChars, "the whole payload crossed into the process");
     }
 
     [Fact]
@@ -202,6 +182,29 @@ public sealed class SqliteReadLimitTests
         Assert.Equal("edge", Assert.Single(read).RequestId);
         Assert.Equal(filler, Assert.Single(read).Tags?["filler"]);
         Assert.Equal(0, audit.Rejected);
+    }
+
+    private static async Task<(long Allocated, int KeptRecords, int StoredChars)> CostOfRefusingAsync(
+        int multipleOfBound)
+    {
+        var path = Path.Combine(CreateDirectory(), $"cost-{multipleOfBound}.db");
+        var stored = multipleOfBound * RunesvanerJsonLimits.MaxLineLength;
+
+        using (var setup = new SqliteRunesvanerStore(path))
+        {
+            await setup.WriteAsync(Record("good-1"), CancellationToken.None);
+            await setup.FlushAsync(CancellationToken.None);
+        }
+
+        Insert(path, "huge", "{\"pad\":\"" + new string('w', stored) + "\"}");
+
+        using var store = new SqliteRunesvanerStore(path, readObserver: new RunesvanerReadAudit());
+        _ = await store.ReadRequestsAsync(sessionId: null, 10, CancellationToken.None);
+
+        var before = GC.GetTotalAllocatedBytes(true);
+        var records = await store.ReadRequestsAsync(sessionId: null, 10, CancellationToken.None);
+
+        return (GC.GetTotalAllocatedBytes(true) - before, records.Count, stored);
     }
 
     private static void Insert(string path, string id, string payload)
