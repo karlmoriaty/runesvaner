@@ -22,7 +22,7 @@ public static class RunesvanerServiceCollectionExtensions
         Validate(options);
 
         services.AddSingleton(options);
-        services.AddSingleton(provider => new RunesvanerStoreHolder(CreateStore(options)));
+        services.AddSingleton(provider => new RunesvanerStoreHolder(CreateStore(provider, options)));
         services.AddSingleton<RunesvanerSelfMonitor>();
         services.AddSingleton(provider => new RunesvanerBudgetTracker(options.Budget));
         services.AddSingleton<IRunesvanerStore>(provider =>
@@ -43,24 +43,51 @@ public static class RunesvanerServiceCollectionExtensions
                 budget: provider.GetRequiredService<RunesvanerBudgetTracker>(),
                 monitor: provider.GetRequiredService<RunesvanerSelfMonitor>()));
 
-        if (options.StorageMode == StorageMode.Jsonl)
+        services.AddSingleton<IRunesvanerQueryStore>(provider =>
         {
-            services.AddSingleton<IRunesvanerQueryStore>(
-                _ => new JsonlRunesvanerQueryStore(options.StoragePath));
-        }
-        else
-        {
-            services.AddSingleton<IRunesvanerQueryStore>(provider =>
-                provider.GetRequiredService<RunesvanerStoreHolder>().Store as IRunesvanerQueryStore
+            if (options.QueryStoreFactory is { } queryFactory)
+            {
+                return queryFactory(provider)
+                    ?? throw new InvalidDataException("RunesvanerOptions.QueryStoreFactory returned null.");
+            }
+
+            var raw = provider.GetRequiredService<RunesvanerStoreHolder>().Store;
+
+            if (options.StoreFactory is not null)
+            {
+                // A custom store acts as the query side when it can. Otherwise the operator has to say how
+                // reads work: quietly falling back to a file reader would read a different capture than the
+                // one being written.
+                return raw as IRunesvanerQueryStore
+                    ?? throw new InvalidDataException(
+                        "RunesvanerOptions.StoreFactory returned a store that is not a query store. "
+                        + "Set QueryStoreFactory too, or have the store implement IRunesvanerQueryStore.");
+            }
+
+            if (options.StorageMode == StorageMode.Jsonl)
+            {
+                return new JsonlRunesvanerQueryStore(options.StoragePath);
+            }
+
+            return raw as IRunesvanerQueryStore
                 ?? throw new InvalidOperationException(
-                    $"Storage mode '{options.StorageMode}' does not provide a query store."));
-        }
+                    $"Storage mode '{options.StorageMode}' does not provide a query store.");
+        });
 
         return services;
     }
 
-    private static IRunesvanerStore CreateStore(RunesvanerOptions options)
-        => options.StorageMode switch
+    private static IRunesvanerStore CreateStore(IServiceProvider provider, RunesvanerOptions options)
+    {
+        if (options.StoreFactory is { } factory)
+        {
+            // A factory-supplied store still sits behind the background writer unless the caller disabled
+            // it: durability isolation belongs to the pipeline, not to a particular backend.
+            return factory(provider)
+                ?? throw new InvalidDataException("RunesvanerOptions.StoreFactory returned null.");
+        }
+
+        return options.StorageMode switch
         {
             StorageMode.Jsonl => new JsonlRunesvanerStore(options.StoragePath, null, options),
             StorageMode.Sqlite => new SqliteRunesvanerStore(
@@ -72,11 +99,13 @@ public static class RunesvanerServiceCollectionExtensions
                 options.StorageMode,
                 "Unsupported storage mode.")
         };
+    }
 
     private static void Validate(RunesvanerOptions options)
     {
-        if (options.StorageMode != StorageMode.Memory &&
-            string.IsNullOrWhiteSpace(options.StoragePath))
+        if (options.StorageMode != StorageMode.Memory
+            && options.StoreFactory is null
+            && string.IsNullOrWhiteSpace(options.StoragePath))
         {
             throw new InvalidOperationException(
                 "RunesvanerOptions.StoragePath is required unless StorageMode is Memory.");

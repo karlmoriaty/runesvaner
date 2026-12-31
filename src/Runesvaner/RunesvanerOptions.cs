@@ -72,6 +72,19 @@ public sealed class RunesvanerOptions
     /// <summary>Gets or sets the data directory used by AddRunesvaner().</summary>
     public string StoragePath { get; set; } = ".runesvaner";
 
+    /// <summary>
+    /// Gets or sets a factory for the storage backend. When set it replaces the
+    /// <see cref="StorageMode"/> switch entirely, which is how a Postgres, ClickHouse, or test-double store
+    /// joins the pipeline without forking the library (docs/07-api-design.md §7).
+    /// </summary>
+    public Func<IServiceProvider, IRunesvanerStore>? StoreFactory { get; set; }
+
+    /// <summary>
+    /// Gets or sets a factory for the query side of the storage. Leave unset when the store itself implements
+    /// <see cref="IRunesvanerQueryStore"/>; supply it when reads and writes live in different objects.
+    /// </summary>
+    public Func<IServiceProvider, IRunesvanerQueryStore>? QueryStoreFactory { get; set; }
+
     /// <summary>Gets or sets whether writes are funneled through the bounded background writer.</summary>
     public bool EnableBackgroundWriter { get; set; } = true;
 

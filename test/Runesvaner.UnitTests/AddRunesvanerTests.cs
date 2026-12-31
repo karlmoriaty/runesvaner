@@ -167,6 +167,153 @@ public sealed class AddRunesvanerTests
             }));
     }
 
+    [Fact]
+    public async Task StoreFactoryReplacesTheBuiltInBackends()
+    {
+        var capture = new CapturingStore();
+
+        using var provider = new ServiceCollection()
+            .AddRunesvaner(options =>
+            {
+                // A factory-supplied store is the point of the seam: no StorageMode, no data directory, and
+                // no fork of the library to attach a backend the project does not ship.
+                options.StoreFactory = _ => capture;
+            })
+            .BuildServiceProvider();
+
+        var recorder = provider.GetRequiredService<IRunesvanerRecorder>();
+        using (var request = recorder.StartRequest(new RunesvanerRequestInfo(
+                   RunesvanerOperation.Chat,
+                   "custom",
+                   "model-1",
+                   null)))
+        {
+            request.Complete(new RunesvanerRequestResult(RequestStatus.Ok, 1_000, null));
+        }
+
+        await recorder.FlushAsync(TestContext.Current.CancellationToken);
+
+        var stored = Assert.Single(capture.Written);
+        Assert.Equal("model-1", stored.RequestModel);
+
+        // Reads follow the same object, so Studio and the CLI see what was just written.
+        Assert.Same(capture, provider.GetRequiredService<IRunesvanerQueryStore>());
+    }
+
+    [Fact]
+    public async Task QueryStoreFactoryOverridesAStoreThatCannotAnswerQueries()
+    {
+        var writes = new WriteOnlyStore();
+        var reads = new CapturingStore();
+
+        using var provider = new ServiceCollection()
+            .AddRunesvaner(options =>
+            {
+                options.StoreFactory = _ => writes;
+                options.QueryStoreFactory = _ => reads;
+            })
+            .BuildServiceProvider();
+
+        var recorder = provider.GetRequiredService<IRunesvanerRecorder>();
+        using (var request = recorder.StartRequest(new RunesvanerRequestInfo(
+                   RunesvanerOperation.Chat,
+                   "custom",
+                   "model-1",
+                   null)))
+        {
+            request.Complete(new RunesvanerRequestResult(RequestStatus.Ok, 1_000, null));
+        }
+
+        await recorder.FlushAsync(TestContext.Current.CancellationToken);
+
+        // Separate read and write objects are legitimate; each side has to go where the operator pointed it.
+        Assert.Single(writes.Written);
+        Assert.Empty(reads.Written);
+        Assert.Same(reads, provider.GetRequiredService<IRunesvanerQueryStore>());
+    }
+
+    [Fact]
+    public void AStoreThatCannotAnswerQueriesMustSayHowReadsWork()
+    {
+        using var provider = new ServiceCollection()
+            .AddRunesvaner(options => options.StoreFactory = _ => new WriteOnlyStore())
+            .BuildServiceProvider();
+
+        // Falling back to a file reader here would read a different capture than the one being written, which
+        // is worse than failing at startup.
+        var error = Assert.Throws<InvalidDataException>(
+            () => provider.GetRequiredService<IRunesvanerQueryStore>());
+        Assert.Contains("QueryStoreFactory", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ACustomStoreDoesNotRequireAStoragePath()
+    {
+        using var provider = new ServiceCollection()
+            .AddRunesvaner(options =>
+            {
+                options.StoreFactory = _ => new CapturingStore();
+                options.StoragePath = "  ";
+            })
+            .BuildServiceProvider();
+
+        Assert.NotNull(provider.GetRequiredService<IRunesvanerRecorder>());
+    }
+
+    [Fact]
+    public void AFactoryReturningNullIsRejected()
+    {
+        using var provider = new ServiceCollection()
+            .AddRunesvaner(options => options.StoreFactory = _ => null!)
+            .BuildServiceProvider();
+
+        Assert.Throws<InvalidDataException>(() => provider.GetRequiredService<IRunesvanerStore>());
+    }
+
+    /// <summary>A backend that persists but cannot answer queries, the common shape for a write-only sink.</summary>
+    private sealed class WriteOnlyStore : IRunesvanerStore
+    {
+        public List<RunesvanerRequestRecord> Written { get; } = [];
+
+        public ValueTask WriteAsync(RunesvanerRequestRecord record, CancellationToken cancellationToken = default)
+        {
+            Written.Add(record);
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask FlushAsync(CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+    }
+
+    private sealed class CapturingStore : IRunesvanerStore, IRunesvanerQueryStore
+    {
+        private readonly List<RunesvanerRequestRecord> _records = [];
+
+        public IReadOnlyList<RunesvanerRequestRecord> Written => _records;
+
+        public ValueTask WriteAsync(RunesvanerRequestRecord record, CancellationToken cancellationToken = default)
+        {
+            _records.Add(record);
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask FlushAsync(CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+
+        public ValueTask<IReadOnlyList<RunesvanerRequestRecord>> ReadRequestsAsync(
+            string? sessionId,
+            int limit,
+            CancellationToken cancellationToken = default)
+            => new(_records.ToArray());
+
+        public ValueTask<RunesvanerRequestRecord?> GetRequestAsync(
+            string requestId,
+            CancellationToken cancellationToken = default)
+            => new(_records.FirstOrDefault(record => record.RequestId == requestId));
+
+        public ValueTask<IReadOnlyList<RunesvanerSessionSummary>> ReadSessionsAsync(
+            CancellationToken cancellationToken = default)
+            => new(RunesvanerSessionAggregator.Aggregate(_records));
+    }
+
     private static string CreateDirectory()
     {
         var directory = Path.Combine(
