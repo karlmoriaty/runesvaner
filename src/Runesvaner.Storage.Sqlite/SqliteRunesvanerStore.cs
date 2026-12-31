@@ -39,16 +39,30 @@ public sealed class SqliteRunesvanerStore : IRunesvanerStore, IRunesvanerQuerySt
             DataSource = fullPath,
             Pooling = false,
         };
-        _connection = new SqliteConnection(settings.ToString());
-        _connection.Open();
+        var connection = new SqliteConnection(settings.ToString());
+        _connection = connection;
 
-        // WAL lets a reader keep going while the recorder writes; busy_timeout keeps a brief
-        // write collision from surfacing as SQLITE_BUSY when Studio opens the same file.
-        Execute("PRAGMA journal_mode = WAL;");
-        Execute($"PRAGMA busy_timeout = {BusyTimeoutMilliseconds};");
+        try
+        {
+            connection.Open();
 
-        EnsureSchema();
-        RunesvanerFileSecurity.RestrictFile(fullPath);
+            // WAL lets a reader keep going while the recorder writes; busy_timeout keeps a brief
+            // write collision from surfacing as SQLITE_BUSY when Studio opens the same file.
+            Execute("PRAGMA journal_mode = WAL;");
+            Execute($"PRAGMA busy_timeout = {BusyTimeoutMilliseconds};");
+
+            EnsureSchema();
+            RunesvanerFileSecurity.RestrictFile(fullPath);
+        }
+        catch
+        {
+            // A store that failed to initialize must not leave the file open. A corrupted database
+            // would otherwise pin its handle for the life of the process, so the file could never be
+            // deleted or rotated - and on Windows the whole data directory becomes undeletable, which
+            // is also how the Studio fallback surfaced as an IOException during tests.
+            connection.Dispose();
+            throw;
+        }
     }
 
     /// <summary>Inserts one record and periodically prunes old rows.</summary>

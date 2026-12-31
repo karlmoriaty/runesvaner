@@ -80,6 +80,23 @@ public sealed class SqliteQueryPushdownTests
     }
 
     [Fact]
+    public void FailingToInitializeReleasesTheDatabaseFile()
+    {
+        var directory = CreateDirectory();
+        var path = Path.Combine(directory, "corrupt.db");
+        File.WriteAllText(path, "this is not a sqlite database");
+
+        Assert.ThrowsAny<Exception>(() => new SqliteRunesvanerStore(path));
+
+        // Windows refuses to delete a file a handle still holds, and so does any caller that tries to
+        // rotate or remove a store whose initialization failed. Releasing the connection on the failure
+        // path is what makes this pass on both platforms.
+        File.Delete(path);
+        Assert.False(File.Exists(path));
+        Directory.Delete(directory, recursive: true);
+    }
+
+    [Fact]
     public async Task RowsWrittenWithNonZeroOffsetsStillOrderByInstantAfterMigration()
     {
         var path = Path.Combine(CreateDirectory(), "offset.db");
