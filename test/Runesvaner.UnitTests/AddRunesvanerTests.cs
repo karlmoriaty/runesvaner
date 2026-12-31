@@ -314,6 +314,88 @@ public sealed class AddRunesvanerTests
             => new(RunesvanerSessionAggregator.Aggregate(_records));
     }
 
+    [Fact]
+    public void AddRunesvaner_RefusesAnAllowlistThatNamesADenylistedHeader()
+    {
+        // docs/09-security-privacy.md §3.3 keeps the denylist absolute, so the refusal has to be loud: a
+        // configuration that silently drops Authorization would leave an operator diagnosing an empty column
+        // while believing they had collected it.
+        var directory = CreateDirectory();
+
+        try
+        {
+            var failure = Assert.Throws<InvalidOperationException>(
+                () => new ServiceCollection()
+                    .AddRunesvaner(options =>
+                    {
+                        options.StorageMode = StorageMode.Jsonl;
+                        options.StoragePath = directory;
+                        options.CollectResponseHeaders = ["x-ratelimit-remaining", "Authorization"];
+                    })
+                    .BuildServiceProvider());
+
+            Assert.Contains("Authorization", failure.Message, StringComparison.Ordinal);
+            Assert.Contains("denylist", failure.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void AddRunesvaner_AcceptsAnOrdinaryHeaderAllowlist()
+    {
+        var directory = CreateDirectory();
+
+        try
+        {
+            using var provider = new ServiceCollection()
+                .AddRunesvaner(options =>
+                {
+                    options.StorageMode = StorageMode.Jsonl;
+                    options.StoragePath = directory;
+                    options.CollectRequestHeaders = ["x-app-trace"];
+                    options.CollectResponseHeaders = ["x-ratelimit-remaining", "retry-after"];
+                })
+                .BuildServiceProvider();
+
+            Assert.NotNull(provider.GetRequiredService<IRunesvanerRecorder>());
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(0, 8)]
+    [InlineData(-1, 8)]
+    [InlineData(8, 0)]
+    [InlineData(8, -3)]
+    public void AddRunesvaner_RefusesAbsurdHeaderLimits(int maxHeaders, int maxLength)
+    {
+        var directory = CreateDirectory();
+
+        try
+        {
+            Assert.Throws<InvalidOperationException>(
+                () => new ServiceCollection()
+                    .AddRunesvaner(options =>
+                    {
+                        options.StorageMode = StorageMode.Jsonl;
+                        options.StoragePath = directory;
+                        options.MaxCapturedHeaders = maxHeaders;
+                        options.MaxHeaderValueLength = maxLength;
+                    })
+                    .BuildServiceProvider());
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     private static string CreateDirectory()
     {
         var directory = Path.Combine(
