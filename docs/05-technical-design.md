@@ -400,6 +400,13 @@ ordering; indexed columns for `started_at`, `session_id`, `model`, `provider`, `
 database is opened. Not implemented: the separate `sessions`, `segments`, `usage`, `costs`, `tags`, `errors`,
 and `budgets` tables, `tracestate`, and `runesvaner index` (JSONL to SQLite).
 
+Implemented since: `RunesvanerCaptureSources` resolves whether a data directory holds a SQLite capture or
+JSONL, and it is the single rule Studio and the CLI share, so `report`, `costs`, `reconcile`, `export`, and
+Studio all see the same records whichever backend wrote them; `runesvaner doctor` prints the resolved
+backend next to the record count. Stores declare `RunesvanerQueryCapabilities` and, where they can, stream:
+the SQLite read issues keyset-paged queries instead of loading the file, and cost summaries fold records as
+they arrive instead of materializing the capture.
+
 ### 9.3 Consistency
 
 - SQLite for libraries/in-app is the default source of truth; JSONL is the CLI AOT default; the two are interchangeable.

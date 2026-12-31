@@ -347,6 +347,63 @@ Design intent:
 
 SQLite implements both (default); JSONL implements write and import (fallback/interchange). Studio depends on `IRunesvanerQueryStore`.
 
+Shipped extension surface (0.3) — storage is supplied, not only selected:
+
+```csharp
+RunesvanerOptions.StoreFactory        // Func<IServiceProvider, IRunesvanerStore>?
+RunesvanerOptions.QueryStoreFactory   // Func<IServiceProvider, IRunesvanerQueryStore>?
+
+[Flags]
+public enum RunesvanerQueryCapabilities
+{
+    None, Filtering, KeysetPaging, StoragePushdown, Streaming, CostFiltering,
+}
+
+public interface IRunesvanerCapabilityAwareQueryStore
+{
+    RunesvanerQueryCapabilities Capabilities { get; }
+}
+
+public interface IRunesvanerStreamingQueryStore
+{
+    IAsyncEnumerable<RunesvanerRequestRecord> ReadRequestsStreamingAsync(
+        RunesvanerQueryFilter filter,
+        CancellationToken cancellationToken = default);
+}
+
+public static class RunesvanerQueryStores
+{
+    public static RunesvanerQueryCapabilities Capabilities(this IRunesvanerQueryStore store);
+    public static IAsyncEnumerable<RunesvanerRequestRecord> ReadAllMatchingAsync(
+        this IRunesvanerQueryStore store,
+        RunesvanerQueryFilter filter,
+        CancellationToken cancellationToken = default);
+}
+
+public static class RunesvanerCaptureSources
+{
+    public const string DatabaseFileName;      // "runesvaner.db"
+    public static bool HasSqliteDatabase(string dataPath);
+    public static string Describe(string dataPath);            // "sqlite" | "jsonl"
+    public static IRunesvanerQueryStore Open(string dataPath);
+    public static IReadOnlyList<RunesvanerRequestRecord> ReadAll(string dataPath);
+}
+```
+
+Rules:
+
+- A store that declares no capabilities is assumed to honour **filtering only**. Paging and streaming are never
+  assumed: `ReadAllMatchingAsync` reads a single page from an unlabelled store instead of looping on a cursor it
+  may be ignoring, which would silently truncate results.
+- `RunesvanerQueryFilter.Unbounded` is the explicit "no cap"; an ordinary `Limit` means "at most this many in one
+  read", and values below one mean one record.
+- `StoreFactory` replaces the `StorageMode` switch. A factory store still sits behind the background writer
+  unless `EnableBackgroundWriter` is false, and disposal stays owned by the composition root.
+- When `StoreFactory` returns a store that is not a query store and `QueryStoreFactory` is unset,
+  `AddRunesvaner` throws rather than falling back to a file reader that would browse a different capture.
+- `RunesvanerCaptureSources` is the one rule Studio and the CLI share for deciding whether a data directory is a
+  SQLite database or JSONL.
+
 ### 6.1 Attribution and estimation
 
 `RunesvanerAttribution.Resolve` merges a decorator configuration with a per-request option bag
