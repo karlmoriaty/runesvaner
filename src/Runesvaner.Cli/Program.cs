@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using Runesvaner;
 using Runesvaner.Storage.Jsonl;
+using Runesvaner.Storage.Sqlite;
 
 var command = args.Length > 0 ? args[0] : "report";
 
@@ -35,7 +36,7 @@ static string ParsePath(string[] args)
 
 static int Report(string path)
 {
-    var records = JsonlRunesvanerStore.ReadAll(path).ToArray();
+    var records = RunesvanerCaptureSources.ReadAll(path).ToArray();
     if (records.Length == 0)
     {
         Console.Error.WriteLine($"No records found in {Path.GetFullPath(path)}.");
@@ -89,7 +90,7 @@ static string FormatCost(CostBreakdown? cost)
 
 static int Costs(string path)
 {
-    var records = JsonlRunesvanerStore.ReadAll(path).ToArray();
+    var records = RunesvanerCaptureSources.ReadAll(path).ToArray();
     if (records.Length == 0)
     {
         Console.Error.WriteLine($"No records found in {Path.GetFullPath(path)}.");
@@ -203,14 +204,20 @@ static string FormatStream(RunesvanerStreamStats stream)
 static int Doctor(string path)
 {
     var fullPath = Path.GetFullPath(path);
-    var count = File.Exists(fullPath) ? 0 : JsonlRunesvanerStore.ReadAll(path).Count();
+
+    // Reporting the backend and the count together is what makes "I captured records but see none" a
+    // one-line diagnosis instead of a guess about which format was written.
+    var records = RunesvanerCaptureSources.ReadAll(path);
+    var backend = RunesvanerCaptureSources.Describe(path);
 
     Console.WriteLine("Runesvaner doctor");
     Console.WriteLine($"Runtime: {Environment.Version}");
     Console.WriteLine($"OS: {Environment.OSVersion}");
     Console.WriteLine($"Data path: {fullPath}");
+    Console.WriteLine($"Capture backend: {backend}");
     Console.WriteLine($"Sessions directory exists: {Directory.Exists(Path.Combine(fullPath, "sessions"))}");
-    Console.WriteLine($"Records: {count}");
+    Console.WriteLine($"Database exists: {File.Exists(Path.Combine(fullPath, RunesvanerCaptureSources.DatabaseFileName))}");
+    Console.WriteLine($"Records: {records.Count}");
     return 0;
 }
 
@@ -265,7 +272,7 @@ static int Export(string[] args)
     var format = ParseOption(args, "--format") ?? "json";
     var output = Path.GetFullPath(ParseOption(args, "--output") ?? "runesvaner-export.json");
 
-    var records = JsonlRunesvanerStore.ReadAll(dataPath).ToArray();
+    var records = RunesvanerCaptureSources.ReadAll(dataPath).ToArray();
 
     if (records.Length == 0)
     {
@@ -373,7 +380,7 @@ static int Reconcile(string[] args)
         return 2;
     }
 
-    var records = JsonlRunesvanerStore.ReadAll(dataPath).ToArray();
+    var records = RunesvanerCaptureSources.ReadAll(dataPath).ToArray();
 
     if (records.Length == 0)
     {
