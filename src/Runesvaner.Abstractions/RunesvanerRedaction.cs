@@ -10,6 +10,40 @@ public static class RunesvanerRedaction
     public static bool IsSensitiveHeader(string name)
         => SensitiveHeaders.Contains(name);
 
+    /// <summary>
+    /// Returns whether a string can be an HTTP header name at all: RFC 7230 token characters, at most 128 of
+    /// them. A configured name outside that grammar cannot match anything on the wire, so accepting it would
+    /// advertise a diagnostic that silently never fills in.
+    /// </summary>
+    /// <param name="name">The candidate header name.</param>
+    /// <returns>True when the name is well formed.</returns>
+    public static bool IsUsableName(string name)
+    {
+        if (string.IsNullOrEmpty(name) || name.Length > 128)
+        {
+            return false;
+        }
+
+        foreach (var c in name)
+        {
+            // RFC 7230 token characters. Anything else cannot be a header name on the wire, so a configured
+            // name outside this grammar can never match a real header and would advertise a diagnostic that
+            // silently never fills in.
+            var token = c is '!' or '#' or '$' or '%' or '&' or '\u0027' or '*' or '+' or '-' or '.' or '^'
+                or '_' or '`' or '|' or '~'
+                || c >= '0' && c <= '9'
+                || c >= 'a' && c <= 'z'
+                || c >= 'A' && c <= 'Z';
+
+            if (!token)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     /// <summary>Returns a copy of the headers with sensitive values redacted.</summary>
     public static IReadOnlyDictionary<string, string> RedactHeaders(
         IEnumerable<KeyValuePair<string, string>> headers)
