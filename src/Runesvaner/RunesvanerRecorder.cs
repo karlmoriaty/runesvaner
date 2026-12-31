@@ -486,6 +486,7 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
             catch (Exception)
             {
                 _monitor.RecordFailed();
+                _monitor.RecordDropped(RunesvanerDropReasons.WriteFailed);
                 return;
             }
 
@@ -503,6 +504,7 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
                 catch (Exception)
                 {
                     _monitor.RecordFailed();
+                    _monitor.RecordDropped(RunesvanerDropReasons.WriteFailed);
                 }
 
                 return;
@@ -521,6 +523,7 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
             {
                 // Collection must never break the business request, but a lost record has to be counted.
                 _monitor.RecordFailed();
+                _monitor.RecordDropped(RunesvanerDropReasons.WriteFailed);
             }
         }
 

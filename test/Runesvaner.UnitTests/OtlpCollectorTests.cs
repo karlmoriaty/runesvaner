@@ -92,6 +92,76 @@ public sealed class OtlpCollectorTests
         Assert.DoesNotContain("runesvaner.ai.request.duration", traces, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// documents prohibit per-call identifiers as metric labels, and the collector instruments only exist
+    /// when an operator asks for them.
+    /// </summary>
+    [Fact]
+    public async Task Exporter_KeepsIdentifiersOffMetricsAndPublishesCollectorGauges()
+    {
+        using var hermetic = new HermeticOtelEnvironment();
+        await using var collector = new OtlpCollector();
+
+        var monitor = new RunesvanerSelfMonitor();
+
+        await using (var exporter = RunesvanerOpenTelemetryExporter.Create(options =>
+        {
+            options.Endpoint = new Uri($"http://127.0.0.1:{collector.Port}/v1/traces");
+            options.Protocol = OtlpExportProtocol.HttpProtobuf;
+            options.Collector = monitor;
+        }))
+        {
+            // Counters are cumulative from attachment, so the events have to happen after the wiring.
+            monitor.RecordEnqueued();
+            monitor.SetQueueLength(3);
+            monitor.RecordDropped(RunesvanerDropReasons.QueueFull);
+            monitor.RecordWritten(TimeSpan.FromMilliseconds(20), "sqlite");
+
+            exporter.Export(CreateRecord());
+
+            await exporter.DisposeAsync();
+        }
+
+        var traces = Encoding.UTF8.GetString(await collector.TraceBody.WaitAsync(
+            TimeSpan.FromSeconds(10),
+            TestContext.Current.CancellationToken));
+        var metrics = Encoding.UTF8.GetString(await collector.MetricBody.WaitAsync(
+            TimeSpan.FromSeconds(10),
+            TestContext.Current.CancellationToken));
+
+        // The identifier belongs on the span, not on a time series.
+        Assert.Contains("runesvaner.request_id", traces, StringComparison.Ordinal);
+        Assert.DoesNotContain("runesvaner.request_id", metrics, StringComparison.Ordinal);
+
+        // Collector instruments appear only because a monitor was supplied.
+        Assert.Contains("runesvaner.collector.queue.length", metrics, StringComparison.Ordinal);
+        Assert.Contains("runesvaner.collector.dropped", metrics, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Exporter_OmitsCollectorInstrumentsWhenNoMonitorIsSupplied()
+    {
+        using var hermetic = new HermeticOtelEnvironment();
+        await using var collector = new OtlpCollector();
+
+        await using (var exporter = RunesvanerOpenTelemetryExporter.Create(options =>
+        {
+            options.Endpoint = new Uri($"http://127.0.0.1:{collector.Port}");
+            options.Protocol = OtlpExportProtocol.HttpProtobuf;
+        }))
+        {
+            exporter.Export(CreateRecord());
+
+            await exporter.DisposeAsync();
+        }
+
+        var metrics = Encoding.UTF8.GetString(await collector.MetricBody.WaitAsync(
+            TimeSpan.FromSeconds(10),
+            TestContext.Current.CancellationToken));
+
+        Assert.DoesNotContain("runesvaner.collector.queue.length", metrics, StringComparison.Ordinal);
+    }
+
     /// <summary>Collectors behind a reverse proxy are commonly mounted on a subpath.</summary>
     [Fact]
     public async Task Exporter_KeepsTheGatewayPrefixForEachSignal()

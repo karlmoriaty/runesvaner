@@ -12,6 +12,7 @@ public sealed class RunesvanerBackgroundStore : IRunesvanerStore, IDisposable
     private readonly IRunesvanerStore _inner;
     private readonly RunesvanerSelfMonitor _monitor;
     private readonly TimeProvider _timeProvider;
+    private readonly string _storeName;
     private readonly TimeSpan _drainBudget;
     private readonly int _capacity;
     private readonly Queue<RunesvanerRequestRecord> _queue = new();
@@ -34,6 +35,12 @@ public sealed class RunesvanerBackgroundStore : IRunesvanerStore, IDisposable
         ArgumentNullException.ThrowIfNull(inner);
 
         _inner = inner;
+
+        // Metric label for the store behind the writer; the wrapper adds nothing meaningful to the name.
+        _storeName = inner.GetType().Name
+            .Replace("Runesvaner", string.Empty, StringComparison.Ordinal)
+            .Replace("Store", string.Empty, StringComparison.Ordinal)
+            .ToLowerInvariant();
         // Counters belong to the instance by default so a composed pipeline can decide what is shared, and
         // isolated stores cannot read each other's numbers.
         _monitor = monitor ?? new RunesvanerSelfMonitor();
@@ -66,14 +73,14 @@ public sealed class RunesvanerBackgroundStore : IRunesvanerStore, IDisposable
                 // slip into a queue whose pump has already stopped.
                 if (Volatile.Read(ref _disposed) != 0)
                 {
-                    _monitor.RecordDropped();
+                    _monitor.RecordDropped(RunesvanerDropReasons.Shutdown);
                     return ValueTask.CompletedTask;
                 }
 
                 if (_queue.Count >= _capacity)
                 {
                     _queue.Dequeue();
-                    _monitor.RecordDropped();
+                    _monitor.RecordDropped(RunesvanerDropReasons.QueueFull);
                 }
 
                 _queue.Enqueue(record);
@@ -86,7 +93,7 @@ public sealed class RunesvanerBackgroundStore : IRunesvanerStore, IDisposable
         catch (ObjectDisposedException)
         {
             // Concurrent shutdown: the record left the caller safely but will never be persisted.
-            _monitor.RecordDropped();
+            _monitor.RecordDropped(RunesvanerDropReasons.Shutdown);
         }
 
         return ValueTask.CompletedTask;
@@ -154,7 +161,7 @@ public sealed class RunesvanerBackgroundStore : IRunesvanerStore, IDisposable
         {
             // The pump is stuck on a store that will not answer before shutdown ends. Count what it holds as
             // dropped: over-counting a write that lands later is far worse than losing records in silence.
-            _monitor.RecordDropped(Volatile.Read(ref _outstanding));
+            _monitor.RecordDropped(RunesvanerDropReasons.Shutdown, Volatile.Read(ref _outstanding));
         }
 
         DrainRemaining();
@@ -195,7 +202,7 @@ public sealed class RunesvanerBackgroundStore : IRunesvanerStore, IDisposable
             {
                 // The drain is time-boxed so a hung disk cannot hang process shutdown. Whatever is left is
                 // counted as dropped rather than left unaccounted for.
-                _monitor.RecordDropped(remaining.Count - i);
+                _monitor.RecordDropped(RunesvanerDropReasons.Shutdown, remaining.Count - i);
                 return;
             }
 
@@ -207,12 +214,12 @@ public sealed class RunesvanerBackgroundStore : IRunesvanerStore, IDisposable
                 {
                     // Waiting with a budget reports a timeout as a false result, which must not be read as a
                     // completed write.
-                    _monitor.RecordDropped(remaining.Count - i);
+                    _monitor.RecordDropped(RunesvanerDropReasons.Shutdown, remaining.Count - i);
                     return;
                 }
 
                 _monitor.RecordWritten(
-                    _timeProvider.GetElapsedTime(writeStarted, _timeProvider.GetTimestamp()));
+                    _timeProvider.GetElapsedTime(writeStarted, _timeProvider.GetTimestamp()), _storeName);
             }
             catch (Exception)
             {
@@ -248,7 +255,7 @@ public sealed class RunesvanerBackgroundStore : IRunesvanerStore, IDisposable
             {
                 if (IsDegraded())
                 {
-                    _monitor.RecordDropped();
+                    _monitor.RecordDropped(RunesvanerDropReasons.Degraded);
                     continue;
                 }
 
@@ -260,7 +267,7 @@ public sealed class RunesvanerBackgroundStore : IRunesvanerStore, IDisposable
                     // already reached storage, turning an orderly shutdown into lost records.
                     await _inner.WriteAsync(record, CancellationToken.None).ConfigureAwait(false);
                     _monitor.RecordWritten(
-                        _timeProvider.GetElapsedTime(started, _timeProvider.GetTimestamp()));
+                        _timeProvider.GetElapsedTime(started, _timeProvider.GetTimestamp()), _storeName);
                     Interlocked.Exchange(ref _consecutiveFailures, 0);
                 }
                 catch (Exception)

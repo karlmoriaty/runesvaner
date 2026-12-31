@@ -239,17 +239,21 @@ Meter：`Runesvaner.AI`
 | `runesvaner.ai.requests` | Counter | `{request}` | operation, provider, model, status |
 | `runesvaner.ai.request.duration` | Histogram | `s` | operation, provider, model |
 | `runesvaner.ai.ttft` | Histogram | `s` | operation, provider, model |
-| `runesvaner.ai.tokens` | Counter | `{token}` | token.type (input/output/cached/reasoning), provider, model |
+| `runesvaner.ai.tokens` | Counter | `{token}` | token.type (input/output/cached/reasoning/image/audio), provider, model |
 | `runesvaner.ai.cost` | Counter | `{usd}` | provider, model, cost.status |
 | `runesvaner.ai.retries` | Counter | `{retry}` | provider, model, error.type |
-| `runesvaner.ai.cache.hits` | Counter | `{hit}` | provider, model |
-| `runesvaner.ai.vector.search.duration` | Histogram | `s` | collection, status |
-| `runesvaner.ai.tool.duration` | Histogram | `s` | tool.name, status |
-| `runesvaner.collector.queue.length` | ObservableGauge | `{item}` | — |
+| `runesvaner.ai.cache.hits` | Counter | `{hit}` | operation, provider, model, status（已实现：缓存输入 token 大于 0 的记录计一次，使比率可与 `runesvaner.ai.requests` 相比） |
+| `runesvaner.ai.vector.search.duration` | Histogram | `s` | operation, provider, model, status（已实现：由 `vector_search` 分段记录；集合名基数高，只作为 Span 属性） |
+| `runesvaner.ai.tool.duration` | Histogram | `s` | operation, provider, model, status（已实现：由 `tool` 分段记录；在适配器提供有界工具名之前不输出 `tool.name`，见待办） |
+| `runesvaner.collector.queue.length` | ObservableGauge | `{item}` | —（已实现：仅在接入 `RunesvanerSelfMonitor` 时创建，未接线的管线不会上报） |
 | `runesvaner.collector.dropped` | Counter | `{event}` | reason |
-| `runesvaner.collector.flush.duration` | Histogram | `s` | store |
+| `runesvaner.collector.write.duration` | Histogram | `s` | store（已实现；由原计划的 `flush.duration` 改名——实际度量的是单条记录写入存储的耗时，而 JSONL 与 SQLite 的 flush 是空操作、后台写入器只是有限排空，旧名承诺了一个并不存在的量） |
 
 ### 9.1 桶
+
+已实现：`Create()` 通过 `AddView` 把下列边界加到两个直方图上，使经由本导出器的采集器按本文档分桶，而不是用
+SDK 默认值。Exemplar 未配置：所锁定的 OpenTelemetry 版本未提供 exemplar filter；指标在活动作用域内记录，因此
+支持 exemplar 的采集器仍有父级可挂。
 
 请求耗时：`[0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60]`（与 GenAI 建议一致）。
 
@@ -257,7 +261,8 @@ TTFT：`[0.01, 0.025, 0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 3.2, 6.4, 12.8]`。
 
 ### 9.2 高基数规则
 
-禁止作为 Metric 标签：
+禁止作为 Metric 标签（已强制：指标标签由独立的低基数构造器产生，只含 operation、provider、model、status 及各
+指标自有维度；下列标识符只留在 Span 上，并有测试断言它们不会出现在度量中）：
 
 - `request_id`、`trace_id`、`session_id`
 - `user_id`、`tenant_id`（原文）
