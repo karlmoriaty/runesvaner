@@ -209,6 +209,63 @@ public sealed class StudioApiTests
         }
     }
 
+    [Fact]
+    public async Task ASessionlessRowInTheListSelectsItsRequests()
+    {
+        var dataPath = Path.Combine(
+            Path.GetTempPath(),
+            "runesvaner-studio-sessionless",
+            Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dataPath);
+
+        try
+        {
+            var store = new JsonlRunesvanerStore(dataPath);
+            await store.WriteAsync(
+                Record(id: "anon-1", sessionId: null),
+                TestContext.Current.CancellationToken);
+            await store.WriteAsync(
+                Record(id: "anon-2", sessionId: string.Empty),
+                TestContext.Current.CancellationToken);
+            await store.WriteAsync(
+                Record(id: "named"),
+                TestContext.Current.CancellationToken);
+
+            using var factory = new StudioFactory(dataPath);
+            using var client = factory.CreateClient();
+            client.DefaultRequestHeaders.Authorization =
+                new AuthenticationHeaderValue("Bearer", "test-token");
+
+            var sessionsJson = await client.GetStringAsync(
+                "/api/sessions",
+                TestContext.Current.CancellationToken);
+
+            // The bucket is listed under a key that cannot be mistaken for an identifier.
+            Assert.Contains(RunesvanerQueryFilter.NoSessionKey, sessionsJson, StringComparison.Ordinal);
+
+            var key = Uri.EscapeDataString(RunesvanerQueryFilter.NoSessionKey);
+            var filteredJson = await client.GetStringAsync(
+                "/api/requests?session=" + key,
+                TestContext.Current.CancellationToken);
+
+            // Before this, the row the list showed selected nothing and the table came back empty.
+            Assert.Contains("\"requestId\":\"anon-1\"", filteredJson, StringComparison.Ordinal);
+            Assert.Contains("\"requestId\":\"anon-2\"", filteredJson, StringComparison.Ordinal);
+            Assert.DoesNotContain("named", filteredJson, StringComparison.Ordinal);
+
+            var namedJson = await client.GetStringAsync(
+                "/api/requests?session=studio-session",
+                TestContext.Current.CancellationToken);
+
+            Assert.Contains("\"requestId\":\"named\"", namedJson, StringComparison.Ordinal);
+            Assert.DoesNotContain("anon-1", namedJson, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(dataPath, recursive: true);
+        }
+    }
+
     private sealed record CostRow(
         string Provider,
         string Model,
@@ -228,7 +285,10 @@ public sealed class StudioApiTests
         => new DateTimeOffset(2026, 11, 28, 12, 0, 0, TimeSpan.Zero)
             .AddSeconds(id switch { "child-early" => 1, "child-late" => 2, _ => 0 });
 
-    private static RunesvanerRequestRecord Record(string? parent = null, string id = "studio-1")
+    private static RunesvanerRequestRecord Record(
+        string? parent = null,
+        string id = "studio-1",
+        string? sessionId = "studio-session")
         => new(
             "runesvaner.request.v1",
             id,
@@ -251,6 +311,6 @@ public sealed class StudioApiTests
             },
             new Dictionary<string, string> { ["feature"] = "rag.sample" },
             new CostBreakdown("USD", 0.0000032m, 0.00000096m, 0.0000048m, 0m, 0.000009m, CostStatus.Known, "test-1"),
-            SessionId: "studio-session",
+            SessionId: sessionId,
             ParentRequestId: parent);
 }

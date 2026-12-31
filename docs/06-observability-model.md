@@ -52,7 +52,7 @@
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `runesvaner.session_id` | string (ULID) | Session identifier |
+| `runesvaner.session_id` | string (ULID) | Session identifier (optional: a record can be captured before any session is established. Those records aggregate under one bucket whose key doubles as the query value, `RunesvanerQueryFilter.NoSessionKey`, because a stand-in derived per record - a date, say - displays as a session and then selects nothing when clicked) |
 | `runesvaner.request_id` | string (ULID) | Request identifier |
 | `trace_id` | string (W3C 32 hex) | Aligned with OTel (implemented: captured from `Activity.Current`, stored lowercase on the record, indexed in SQLite, and propagated downstream by `RunesvanerHttpHandler` via `traceparent`) |
 | `span_id` | string (W3C 16 hex) | Aligned with OTel |

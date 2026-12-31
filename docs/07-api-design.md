@@ -454,7 +454,7 @@ reads take a `RunesvanerQueryFilter`:
 ```csharp
 public sealed record RunesvanerQueryFilter
 {
-    public string? SessionId { get; init; }
+    public string? SessionId { get; init; }   // NoSessionKey selects records captured without one
     public string? Status { get; init; }
     public string? Model { get; init; }
     public string? Provider { get; init; }
@@ -472,6 +472,10 @@ public sealed record RunesvanerQueryFilter
     public int Limit { get; init; }                           // default 100
 }
 ```
+
+`SessionMatches(stored, requested)` is the single decision for that predicate, used by the in-memory filter and
+both storage readers, so the key a session list displays is the key that returns the same rows everywhere;
+SQLite re-expresses it in SQL and a parity test holds the two in step.
 
 Ordering is `StartedAtUtc DESC, RequestId DESC`; `Apply` implements the same contract in memory.
 `ParentRequestId` matches ordinally - identifiers are never case-folded, because a step's children are looked up
