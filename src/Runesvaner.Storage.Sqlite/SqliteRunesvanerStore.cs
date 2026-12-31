@@ -6,9 +6,17 @@ using Microsoft.Data.Sqlite;
 namespace Runesvaner.Storage.Sqlite;
 
 /// <summary>SQLite store with query pushdown, retention, and owner-only permissions.</summary>
-public sealed class SqliteRunesvanerStore : IRunesvanerStore, IRunesvanerQueryStore, IDisposable
+public sealed class SqliteRunesvanerStore
+    : IRunesvanerStore,
+        IRunesvanerQueryStore,
+        IRunesvanerCapabilityAwareQueryStore,
+        IRunesvanerStreamingQueryStore,
+        IDisposable
 {
     private const int PruneInterval = 64;
+
+    /// <summary>Rows fetched per query by the streaming read; keeps a browse bounded in memory.</summary>
+    private const int StreamingPageSize = 200;
     private const int SchemaVersion = 3;
 
     /// <summary>
@@ -179,6 +187,63 @@ public sealed class SqliteRunesvanerStore : IRunesvanerStore, IRunesvanerQuerySt
         }
     }
 
+    /// <summary>
+    /// Gets the capabilities: every filter dimension is a column, the cursor is honoured in SQL, and reads
+    /// are issued one page at a time instead of loading the file.
+    /// </summary>
+    public RunesvanerQueryCapabilities Capabilities
+        => RunesvanerQueryCapabilities.Filtering
+            | RunesvanerQueryCapabilities.KeysetPaging
+            | RunesvanerQueryCapabilities.StoragePushdown
+            | RunesvanerQueryCapabilities.CostFiltering
+            | RunesvanerQueryCapabilities.Streaming;
+
+    /// <summary>
+    /// Reads matches page by page in SQL so a large capture streams instead of materializing. Each page takes
+    /// and releases the write lock, so browsing does not block the recorder.
+    /// </summary>
+    public async IAsyncEnumerable<RunesvanerRequestRecord> ReadRequestsStreamingAsync(
+        RunesvanerQueryFilter filter,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(filter);
+
+        var total = filter.Limit > 0 ? filter.Limit : RunesvanerQueryFilter.Unbounded;
+        DateTimeOffset? afterStartedAt = filter.AfterStartedAtUtc;
+        string? afterId = filter.AfterRequestId;
+        var yielded = 0;
+
+        while (yielded < total)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var pageSize = Math.Min(StreamingPageSize, total - yielded);
+            var page = await Task.Run(
+                () => ReadFilteredPage(filter, afterStartedAt, afterId, pageSize),
+                cancellationToken).ConfigureAwait(false);
+
+            if (page.Count == 0)
+            {
+                yield break;
+            }
+
+            foreach (var record in page)
+            {
+                yielded++;
+                yield return record;
+            }
+
+            if (page.Count < pageSize)
+            {
+                yield break;
+            }
+
+            var last = page[^1];
+            afterStartedAt = last.StartedAtUtc;
+            afterId = last.RequestId;
+        }
+    }
+
     /// <summary>Reads a filtered page in one query; every predicate is a column.</summary>
     public ValueTask<IReadOnlyList<RunesvanerRequestRecord>> ReadRequestsAsync(
         RunesvanerQueryFilter filter,
@@ -187,6 +252,20 @@ public sealed class SqliteRunesvanerStore : IRunesvanerStore, IRunesvanerQuerySt
         ArgumentNullException.ThrowIfNull(filter);
         cancellationToken.ThrowIfCancellationRequested();
 
+        return new ValueTask<IReadOnlyList<RunesvanerRequestRecord>>(
+            ReadFilteredPage(filter, filter.AfterStartedAtUtc, filter.AfterRequestId, Math.Max(1, filter.Limit)));
+    }
+
+    /// <summary>
+    /// Builds the filtered, ordered, keyset-paged query. Shared by the single-read and the streaming path so
+    /// the two cannot drift into returning different sets for the same filter.
+    /// </summary>
+    private List<RunesvanerRequestRecord> ReadFilteredPage(
+        RunesvanerQueryFilter filter,
+        DateTimeOffset? afterStartedAt,
+        string? afterRequestId,
+        int limit)
+    {
         lock (_gate)
         {
             using var command = _connection.CreateCommand();
@@ -272,21 +351,21 @@ public sealed class SqliteRunesvanerStore : IRunesvanerStore, IRunesvanerQuerySt
                 command.Parameters.AddWithValue("$to", FormatTimestamp(to));
             }
 
-            if (filter.AfterStartedAtUtc is { } after)
+            if (afterStartedAt is { } after)
             {
-                // Keyset paging: the tiebreaker keeps rows with an identical start time ordered.
+                // Keyset paging: the identifier tiebreaker keeps rows sharing a start time ordered.
                 sql.Append(" AND (started_at < $after OR (started_at = $after AND id < $afterId))");
                 command.Parameters.AddWithValue("$after", FormatTimestamp(after));
                 command.Parameters.AddWithValue(
                     "$afterId",
-                    string.IsNullOrEmpty(filter.AfterRequestId) ? string.Empty : filter.AfterRequestId);
+                    string.IsNullOrEmpty(afterRequestId) ? string.Empty : afterRequestId);
             }
 
             sql.Append(" ORDER BY started_at DESC, id DESC LIMIT $limit;");
-            command.Parameters.AddWithValue("$limit", Math.Max(1, filter.Limit));
+            command.Parameters.AddWithValue("$limit", Math.Max(1, limit));
             command.CommandText = sql.ToString();
 
-            return new ValueTask<IReadOnlyList<RunesvanerRequestRecord>>(ReadPayloads(command));
+            return ReadPayloads(command);
         }
     }
 

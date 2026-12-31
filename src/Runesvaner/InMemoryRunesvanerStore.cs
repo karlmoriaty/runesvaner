@@ -1,7 +1,11 @@
 namespace Runesvaner;
 
 /// <summary>Thread-safe in-memory store with query support.</summary>
-public sealed class InMemoryRunesvanerStore : IRunesvanerStore, IRunesvanerQueryStore
+public sealed class InMemoryRunesvanerStore
+    : IRunesvanerStore,
+        IRunesvanerQueryStore,
+        IRunesvanerCapabilityAwareQueryStore,
+        IRunesvanerStreamingQueryStore
 {
     private readonly object _gate = new();
     private readonly List<RunesvanerRequestRecord> _records = new();
@@ -25,6 +29,38 @@ public sealed class InMemoryRunesvanerStore : IRunesvanerStore, IRunesvanerQuery
     /// <summary>No-op flush for the in-memory store.</summary>
     public ValueTask FlushAsync(CancellationToken cancellationToken = default)
         => ValueTask.CompletedTask;
+
+    /// <summary>
+    /// Gets the capabilities: predicates, cost bounds, and the cursor are honoured in memory, and reads hand
+    /// records back one at a time from a snapshot taken under the lock.
+    /// </summary>
+    public RunesvanerQueryCapabilities Capabilities
+        => RunesvanerQueryCapabilities.Filtering
+            | RunesvanerQueryCapabilities.KeysetPaging
+            | RunesvanerQueryCapabilities.CostFiltering
+            | RunesvanerQueryCapabilities.Streaming;
+
+    /// <summary>Reads matches one at a time from a snapshot, so an enumeration cannot mutate mid-flight.</summary>
+    public async IAsyncEnumerable<RunesvanerRequestRecord> ReadRequestsStreamingAsync(
+        RunesvanerQueryFilter filter,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(filter);
+
+        List<RunesvanerRequestRecord> snapshot;
+
+        lock (_gate)
+        {
+            snapshot = [.. _records];
+        }
+
+        foreach (var record in filter.Apply(snapshot))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await Task.Yield();
+            yield return record;
+        }
+    }
 
     /// <summary>Reads the newest records, optionally filtered by session.</summary>
     public ValueTask<IReadOnlyList<RunesvanerRequestRecord>> ReadRequestsAsync(
