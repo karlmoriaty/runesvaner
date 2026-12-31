@@ -108,6 +108,7 @@ The core does not reference MEAI, which means integrating Semantic Kernel or oth
     samples/
       Runesvaner.Sample.Console/
       Runesvaner.Sample.Rag/
+      Runesvaner.Sample.Agent/               # agent step: linked children, timed tool calls
       Runesvaner.Sample.Aot/
     docs/
     eng/

@@ -85,6 +85,7 @@ Run the minimal sample (local mock chat client, no real provider):
 
     dotnet run --project samples/Runesvaner.Sample.Console -c Release
     dotnet run --project samples/Runesvaner.Sample.Rag -c Release
+    dotnet run --project samples/Runesvaner.Sample.Agent -c Release
     dotnet run --project src/Runesvaner.Cli -c Release -- report
     dotnet run --project src/Runesvaner.Cli -c Release -- pricing validate --builtin
     dotnet run --project src/Runesvaner.Cli -c Release -- pricing validate --path pricing/example-prices.json
