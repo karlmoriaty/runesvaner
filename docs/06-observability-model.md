@@ -271,6 +271,9 @@ Meter: `Runesvaner.AI`
 | `runesvaner.ai.vector.search.duration` | Histogram | `s` | collection, status |
 | `runesvaner.ai.tool.duration` | Histogram | `s` | tool.name, status |
 | `runesvaner.collector.queue.length` | ObservableGauge | `{item}` | — |
+<!-- The counters behind these instruments (`RunesvanerSelfMonitor`: enqueued, written, dropped, failed,
+queue length, average persistence latency) are implemented and exposed as `RunesvanerRecorder.Monitor`; the
+instruments themselves are not emitted yet, see the issue queue. -->
 | `runesvaner.collector.dropped` | Counter | `{event}` | reason |
 | `runesvaner.collector.flush.duration` | Histogram | `s` | store |
 

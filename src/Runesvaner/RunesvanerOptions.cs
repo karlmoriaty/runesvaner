@@ -69,6 +69,13 @@ public sealed class RunesvanerOptions
     /// <summary>Gets or sets the background writer queue capacity.</summary>
     public int BackgroundQueueCapacity { get; set; } = 4_096;
 
+    /// <summary>Gets or sets how long shutdown waits for persistence before abandoning records.</summary>
+    /// <remarks>
+    /// Applies to the final drain of the background writer and to flushing the inner store. Records left
+    /// behind are counted as dropped, so a short value trades completeness for a fast process exit.
+    /// </remarks>
+    public TimeSpan BackgroundDrainTimeout { get; set; } = TimeSpan.FromSeconds(5);
+
     /// <summary>Gets or sets how much prompt and response content is captured.</summary>
     public ContentCaptureMode ContentCapture { get; set; } = ContentCaptureMode.None;
 
