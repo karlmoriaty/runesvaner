@@ -7,11 +7,18 @@ public sealed class JsonlRunesvanerQueryStore
         IRunesvanerStreamingQueryStore
 {
     private readonly string _directory;
+    private readonly IRunesvanerReadObserver? _readObserver;
 
     /// <summary>Creates a query store over the supplied data directory.</summary>
-    public JsonlRunesvanerQueryStore(string directory)
+    /// <param name="directory">The capture root.</param>
+    /// <param name="readObserver">
+    /// Receives each record the reader refused, with the bound it broke. Callers that surface a capture to a
+    /// human want to say "3 records were skipped" rather than quietly showing fewer rows.
+    /// </param>
+    public JsonlRunesvanerQueryStore(string directory, IRunesvanerReadObserver? readObserver = null)
     {
         _directory = Path.GetFullPath(directory);
+        _readObserver = readObserver;
     }
 
     /// <summary>
@@ -35,7 +42,7 @@ public sealed class JsonlRunesvanerQueryStore
     {
         ArgumentNullException.ThrowIfNull(filter);
 
-        var matches = filter.Apply(JsonlRunesvanerStore.ReadAll(_directory));
+        var matches = filter.Apply(JsonlRunesvanerStore.ReadAll(_directory, _readObserver));
 
         foreach (var record in matches)
         {
@@ -52,7 +59,7 @@ public sealed class JsonlRunesvanerQueryStore
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var records = JsonlRunesvanerStore.ReadAll(_directory);
+        var records = JsonlRunesvanerStore.ReadAll(_directory, _readObserver);
 
         if (!string.IsNullOrEmpty(sessionId))
         {
@@ -73,7 +80,7 @@ public sealed class JsonlRunesvanerQueryStore
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var record = JsonlRunesvanerStore.ReadAll(_directory)
+        var record = JsonlRunesvanerStore.ReadAll(_directory, _readObserver)
             .FirstOrDefault(candidate =>
                 string.Equals(candidate.RequestId, requestId, StringComparison.Ordinal));
 
@@ -86,6 +93,6 @@ public sealed class JsonlRunesvanerQueryStore
     {
         cancellationToken.ThrowIfCancellationRequested();
         return new ValueTask<IReadOnlyList<RunesvanerSessionSummary>>(
-            RunesvanerSessionAggregator.Aggregate(JsonlRunesvanerStore.ReadAll(_directory)));
+            RunesvanerSessionAggregator.Aggregate(JsonlRunesvanerStore.ReadAll(_directory, _readObserver)));
     }
 }

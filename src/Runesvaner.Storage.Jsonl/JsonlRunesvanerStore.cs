@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 
 namespace Runesvaner.Storage.Jsonl;
@@ -54,7 +55,24 @@ public sealed class JsonlRunesvanerStore : IRunesvanerStore
         => ValueTask.CompletedTask;
 
     /// <summary>Reads all JSONL records from a data directory.</summary>
+    /// <param name="directory">The capture root, whose <c>sessions</c> subdirectory holds the files.</param>
     public static IEnumerable<RunesvanerRequestRecord> ReadAll(string directory)
+        => ReadAll(directory, observer: null);
+
+    /// <summary>
+    /// Reads all JSONL records, reporting the ones it refused to parse.
+    /// </summary>
+    /// <param name="directory">The capture root, whose <c>sessions</c> subdirectory holds the files.</param>
+    /// <param name="observer">Receives each skipped record and why; null skips in silence.</param>
+    /// <remarks>
+    /// A capture is shared, pasted into issues, and attached to bug reports, so this path treats its own input
+    /// as untrusted (docs/09-security-privacy.md §5). One unusable record is skipped rather than making the
+    /// directory unreadable, and the reason is reported because a reader that silently returns a subset is
+    /// worse than one that fails.
+    /// </remarks>
+    public static IEnumerable<RunesvanerRequestRecord> ReadAll(
+        string directory,
+        IRunesvanerReadObserver? observer)
     {
         var sessions = Path.Combine(Path.GetFullPath(directory), "sessions");
         if (!Directory.Exists(sessions))
@@ -64,28 +82,136 @@ public sealed class JsonlRunesvanerStore : IRunesvanerStore
 
         foreach (var file in Directory.EnumerateFiles(sessions, "*.jsonl").OrderBy(path => path, StringComparer.Ordinal))
         {
-            foreach (var line in File.ReadLines(file))
+            var number = 0;
+
+            foreach (var line in ReadLines(file))
             {
-                if (string.IsNullOrWhiteSpace(line))
+                number++;
+
+                if (line is null)
+                {
+                    // ReadLines reports an over-long line as a null entry rather than handing back the string it
+                    // was asked to refuse.
+                    observer?.OnRejected(file, number.ToString(CultureInfo.InvariantCulture),
+                        RunesvanerRejectReason.LineLength, RunesvanerJsonLimits.MaxLineLength + 1);
+                    continue;
+                }
+
+                if (line.Length == 0)
                 {
                     continue;
                 }
 
-                RunesvanerRequestRecord? record = null;
-                try
-                {
-                    record = JsonSerializer.Deserialize(line, RunesvanerJsonContext.Default.RunesvanerRequestRecord);
-                }
-                catch (JsonException)
-                {
-                    // Ignore a partially written line from a crashed process.
-                }
+                var record = ParseLine(file, number, line, observer);
 
                 if (record is not null)
                 {
                     yield return record;
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Reads a file one line at a time, refusing to assemble a line longer than the bound. The length check has
+    /// to happen here rather than on the finished string: a capture whose first line is two gigabytes of no
+    /// whitespace has to be rejected without ever holding those two gigabytes.
+    /// </summary>
+    private static IEnumerable<string?> ReadLines(string path)
+    {
+        using var reader = new StreamReader(path, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        var buffer = new char[16 * 1024];
+        var line = new StringBuilder();
+        var overLimit = false;
+        var sawCharacter = false;
+
+        int read;
+        while ((read = reader.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            for (var i = 0; i < read; i++)
+            {
+                var c = buffer[i];
+
+                if (c == '\n')
+                {
+                    if (overLimit)
+                    {
+                        yield return null;
+                    }
+                    else
+                    {
+                        yield return sawCharacter ? line.ToString() : string.Empty;
+                    }
+
+                    line.Clear();
+                    overLimit = false;
+                    sawCharacter = false;
+                    continue;
+                }
+
+                if (c == '\r')
+                {
+                    // Carriage return is not treated as a terminator on its own, so CRLF and LF both arrive as
+                    // one line.
+                    continue;
+                }
+
+                if (!overLimit)
+                {
+                    if (!char.IsWhiteSpace(c))
+                    {
+                        sawCharacter = true;
+                    }
+
+                    if (line.Length >= RunesvanerJsonLimits.MaxLineLength)
+                    {
+                        overLimit = true;
+                        line.Clear();
+                        continue;
+                    }
+
+                    line.Append(c);
+                }
+            }
+        }
+
+        if (overLimit)
+        {
+            yield return null;
+        }
+        else if (sawCharacter)
+        {
+            yield return line.ToString();
+        }
+    }
+
+    private static RunesvanerRequestRecord? ParseLine(
+        string file,
+        int number,
+        string line,
+        IRunesvanerReadObserver? observer)
+    {
+        var reason = RunesvanerJsonLimits.Check(line);
+        if (reason != RunesvanerRejectReason.None)
+        {
+            observer?.OnRejected(file, number.ToString(CultureInfo.InvariantCulture), reason, line.Length);
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize(line, RunesvanerJsonContext.Default.RunesvanerRequestRecord);
+        }
+        catch (JsonException)
+        {
+            // A partially written line from a crashed process stays skippable; the reason is still reported so
+            // the truncation is visible instead of just missing.
+            observer?.OnRejected(
+                file,
+                number.ToString(CultureInfo.InvariantCulture),
+                RunesvanerRejectReason.Malformed,
+                line.Length);
+            return null;
         }
     }
 
