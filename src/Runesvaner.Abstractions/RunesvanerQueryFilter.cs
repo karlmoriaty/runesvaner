@@ -42,6 +42,13 @@ public sealed record RunesvanerQueryFilter
     /// <summary>Gets the W3C trace identifier the requests must belong to.</summary>
     public string? TraceId { get; init; }
 
+    /// <summary>
+    /// Gets the agent step the requests must belong to. Combined with a session or time window this reads one
+    /// level of an agent tree; a store that ignores it would return the whole capture as if it were the step's
+    /// children, which is why stores must declare <see cref="RunesvanerQueryCapabilities.Filtering"/>.
+    /// </summary>
+    public string? ParentRequestId { get; init; }
+
     /// <summary>Gets the inclusive lower bound of the recorded total cost.</summary>
     public decimal? MinCost { get; init; }
 
@@ -129,6 +136,12 @@ public sealed record RunesvanerQueryFilter
         {
             selected = selected.Where(record =>
                 string.Equals(record.Trace.TraceId, TraceId, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (!string.IsNullOrWhiteSpace(ParentRequestId))
+        {
+            selected = selected.Where(record =>
+                string.Equals(record.ParentRequestId, ParentRequestId, StringComparison.Ordinal));
         }
 
         if (MinCost is { } minCost)

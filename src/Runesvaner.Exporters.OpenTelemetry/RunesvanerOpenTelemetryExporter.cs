@@ -377,6 +377,9 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
             { "runesvaner.duration_us", record.DurationUs }
         };
 
+        // The agent-tree link is a span attribute, never a metric label: request identifiers are unbounded
+        // (docs/06-observability-model.md §9.2).
+        tags = AddIfPresent(tags, "runesvaner.parent_request_id", record.ParentRequestId);
         tags = AddIfPresent(tags, "gen_ai.provider.name", record.Provider);
         tags = AddIfPresent(tags, "gen_ai.request.model", record.RequestModel);
         tags = AddIfPresent(tags, "gen_ai.response.model", record.ResponseModel);

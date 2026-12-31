@@ -110,6 +110,57 @@ public sealed class StudioApiTests
         }
     }
 
+    [Fact]
+    public async Task Children_ReturnsTheStepsOfOneAgentTurnInOrder()
+    {
+        var dataPath = Path.Combine(
+            Path.GetTempPath(),
+            "runesvaner-studio-tests",
+            Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dataPath);
+
+        try
+        {
+            var store = new JsonlRunesvanerStore(dataPath);
+            await store.WriteAsync(Record(parent: null), TestContext.Current.CancellationToken);
+            await store.WriteAsync(Record(parent: "studio-1", id: "child-late"), TestContext.Current.CancellationToken);
+            await store.WriteAsync(Record(parent: "studio-1", id: "child-early"), TestContext.Current.CancellationToken);
+            await store.WriteAsync(Record(parent: "studio-2", id: "elsewhere"), TestContext.Current.CancellationToken);
+
+            using var factory = new StudioFactory(dataPath);
+            using var client = factory.CreateClient();
+            client.DefaultRequestHeaders.Authorization =
+                new AuthenticationHeaderValue("Bearer", "test-token");
+
+            var children = await client.GetFromJsonAsync<List<ChildRow>>(
+                "/api/requests/studio-1/children",
+                TestContext.Current.CancellationToken);
+
+            Assert.NotNull(children);
+            Assert.Equal(["child-early", "child-late"], children!.Select(child => child.RequestId));
+
+            // The same subset through the list endpoint, because the UI filters there.
+            var filtered = await client.GetFromJsonAsync<List<RequestRow>>(
+                "/api/requests?parent=studio-1",
+                TestContext.Current.CancellationToken);
+
+            Assert.NotNull(filtered);
+            Assert.Equal(["child-early", "child-late"], filtered!.Select(row => row.RequestId).Order(StringComparer.Ordinal));
+            Assert.All(filtered, row => Assert.Equal("studio-1", row.ParentRequestId));
+
+            var missing = await client.GetAsync(
+                "/api/requests/no-such-step/children",
+                TestContext.Current.CancellationToken);
+            Assert.Equal(HttpStatusCode.OK, missing.StatusCode);
+            Assert.Empty((await missing.Content.ReadFromJsonAsync<List<ChildRow>>(
+                TestContext.Current.CancellationToken))!);
+        }
+        finally
+        {
+            Directory.Delete(dataPath, recursive: true);
+        }
+    }
+
     private sealed record CostRow(
         string Provider,
         string Model,
@@ -119,15 +170,25 @@ public sealed class StudioApiTests
         int Unknown,
         decimal Total);
 
-    private static RunesvanerRequestRecord Record()
+    private sealed record ChildRow(string RequestId, string Operation, long DurationUs);
+
+    private sealed record RequestRow(string RequestId, string? ParentRequestId, string Operation);
+
+    private static DateTimeOffset StartUtc(string id)
+        => new DateTimeOffset(2026, 11, 28, 12, 0, 0, TimeSpan.Zero)
+            .AddSeconds(id switch { "child-early" => 1, "child-late" => 2, _ => 0 });
+
+    private static RunesvanerRequestRecord Record(string? parent = null, string id = "studio-1")
         => new(
             "runesvaner.request.v1",
-            "studio-1",
+            id,
             "Rag",
             "sample-rag",
             "echo-1",
             null,
-            DateTimeOffset.UtcNow,
+            // A fixed start, shifted by identifier so child ordering is deterministic rather than depending on
+            // how quickly the writes happen to run.
+            StartUtc(id),
             1_000,
             null,
             "Ok",
@@ -140,5 +201,6 @@ public sealed class StudioApiTests
             },
             new Dictionary<string, string> { ["feature"] = "rag.sample" },
             new CostBreakdown("USD", 0.0000032m, 0.00000096m, 0.0000048m, 0m, 0.000009m, CostStatus.Known, "test-1"),
-            SessionId: "studio-session");
+            SessionId: "studio-session",
+            ParentRequestId: parent);
 }

@@ -17,7 +17,7 @@ public sealed class SqliteRunesvanerStore
 
     /// <summary>Rows fetched per query by the streaming read; keeps a browse bounded in memory.</summary>
     private const int StreamingPageSize = 200;
-    private const int SchemaVersion = 3;
+    private const int SchemaVersion = 4;
 
     /// <summary>
     /// Attribution and trace columns from docs/05-technical-design.md §9.2, added to every database on open so
@@ -30,6 +30,7 @@ public sealed class SqliteRunesvanerStore
         ("tenant_hash", "TEXT NULL"),
         ("user_hash", "TEXT NULL"),
         ("trace_id", "TEXT NULL"),
+        ("parent_request_id", "TEXT NULL"),
         ("feature", "TEXT NULL"),
         ("cost_total", "REAL NULL"),
     ];
@@ -101,10 +102,10 @@ public sealed class SqliteRunesvanerStore
                 """
                 INSERT INTO requests (
                     id, started_at, session_id, operation, provider, model, status, duration_us, ttft_us, payload,
-                    app, environment, tenant_hash, user_hash, trace_id, feature, cost_total)
+                    app, environment, tenant_hash, user_hash, trace_id, parent_request_id, feature, cost_total)
                 VALUES (
                     $id, $started_at, $session_id, $operation, $provider, $model, $status, $duration_us, $ttft_us, $payload,
-                    $app, $environment, $tenant_hash, $user_hash, $trace_id, $feature, $cost_total);
+                    $app, $environment, $tenant_hash, $user_hash, $trace_id, $parent_request_id, $feature, $cost_total);
                 """;
             command.Parameters.AddWithValue("$id", record.RequestId);
             command.Parameters.AddWithValue("$started_at", FormatTimestamp(record.StartedAtUtc));
@@ -121,6 +122,9 @@ public sealed class SqliteRunesvanerStore
             command.Parameters.AddWithValue("$tenant_hash", (object?)record.TenantHash ?? DBNull.Value);
             command.Parameters.AddWithValue("$user_hash", (object?)record.UserHash ?? DBNull.Value);
             command.Parameters.AddWithValue("$trace_id", (object?)record.Trace.TraceId ?? DBNull.Value);
+            command.Parameters.AddWithValue(
+                "$parent_request_id",
+                (object?)record.ParentRequestId ?? DBNull.Value);
             command.Parameters.AddWithValue(
                 "$feature",
                 record.Tags is { } tags && tags.TryGetValue("feature", out var feature)
@@ -327,6 +331,13 @@ public sealed class SqliteRunesvanerStore
                 command.Parameters.AddWithValue("$trace_id", filter.TraceId);
             }
 
+            if (!string.IsNullOrWhiteSpace(filter.ParentRequestId))
+            {
+                // Ordinal: identifiers are compared byte-for-byte, never case-folded.
+                sql.Append(" AND parent_request_id = $parent_id");
+                command.Parameters.AddWithValue("$parent_id", filter.ParentRequestId);
+            }
+
             if (filter.MinCost is { } minCost)
             {
                 sql.Append(" AND cost_total >= $min_cost");
@@ -471,6 +482,7 @@ public sealed class SqliteRunesvanerStore
                 tenant_hash = coalesce(tenant_hash, json_extract(payload, '$.TenantHash')),
                 user_hash = coalesce(user_hash, json_extract(payload, '$.UserHash')),
                 trace_id = coalesce(trace_id, lower(json_extract(payload, '$.Trace.TraceId'))),
+                parent_request_id = coalesce(parent_request_id, json_extract(payload, '$.ParentRequestId')),
                 feature = coalesce(feature, json_extract(payload, '$.Tags.feature')),
                 cost_total = coalesce(cost_total, json_extract(payload, '$.Cost.Total'))
             WHERE app IS NULL
@@ -478,6 +490,7 @@ public sealed class SqliteRunesvanerStore
                 OR tenant_hash IS NULL
                 OR user_hash IS NULL
                 OR trace_id IS NULL
+                OR parent_request_id IS NULL
                 OR feature IS NULL
                 OR cost_total IS NULL;
             """);
@@ -509,6 +522,7 @@ public sealed class SqliteRunesvanerStore
                 ON requests(feature, started_at DESC);
             """);
         Execute("CREATE INDEX IF NOT EXISTS requests_trace ON requests(trace_id);");
+        Execute("CREATE INDEX IF NOT EXISTS requests_parent ON requests(parent_request_id);");
 
         migration.CommandText = $"PRAGMA user_version = {SchemaVersion};";
         migration.ExecuteNonQuery();

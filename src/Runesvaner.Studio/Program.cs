@@ -155,6 +155,7 @@ app.MapGet("/api/requests", async (
     string? feature,
     string? tenantHash,
     string? traceId,
+    string? parent,
     DateTimeOffset? from,
     DateTimeOffset? to,
     DateTimeOffset? afterStartedAt,
@@ -173,6 +174,7 @@ app.MapGet("/api/requests", async (
         Feature = Bounded(feature),
         TenantHash = Bounded(tenantHash),
         TraceId = Bounded(traceId),
+        ParentRequestId = Bounded(parent),
         FromUtc = from,
         ToUtc = to,
         AfterStartedAtUtc = afterStartedAt,
@@ -184,6 +186,7 @@ app.MapGet("/api/requests", async (
     var summaries = records.Select(record => new
     {
         record.RequestId,
+        record.ParentRequestId,
         record.SessionId,
         record.Operation,
         record.Provider,
@@ -209,6 +212,42 @@ app.MapGet("/api/requests/{requestId}", async (string requestId, CancellationTok
 {
     var record = await queryStore.GetRequestAsync(requestId, cancellationToken);
     return record is null ? Results.NotFound() : Results.Ok(record);
+});
+
+// One level of an agent tree, oldest child first: a step's waterfall reads as a timeline, and the newest-first
+// ordering of /api/requests would reverse it. Callers that need the whole tree repeat the call per child.
+app.MapGet("/api/requests/{requestId}/children", async (
+    string requestId,
+    int? limit,
+    CancellationToken cancellationToken) =>
+{
+    var filter = new RunesvanerQueryFilter
+    {
+        Limit = Math.Clamp(limit ?? DefaultPageSize, 1, MaxPageSize),
+        ParentRequestId = Bounded(requestId),
+    };
+
+    if (string.IsNullOrEmpty(filter.ParentRequestId))
+    {
+        return Results.BadRequest("A request identifier is required.");
+    }
+
+    var children = await queryStore.ReadRequestsAsync(filter, cancellationToken);
+
+    return Results.Ok(children
+        .OrderBy(child => child.StartedAtUtc)
+        .ThenBy(child => child.RequestId, StringComparer.Ordinal)
+        .Select(child => new
+        {
+            child.RequestId,
+            child.Operation,
+            child.Provider,
+            Model = child.RequestModel ?? child.ResponseModel ?? "-",
+            child.StartedAtUtc,
+            child.DurationUs,
+            child.Status,
+            Segments = child.Segments.Select(segment => new { segment.Kind, segment.StartOffsetUs, segment.DurationUs }),
+        }));
 });
 
 app.UseDefaultFiles();
