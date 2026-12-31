@@ -194,7 +194,8 @@ public sealed class SqliteRunesvanerStore
             else
             {
                 command.CommandText =
-                    "SELECT " + PayloadProjection + " FROM requests WHERE session_id = $session ORDER BY started_at DESC LIMIT $limit;";
+                    "SELECT " + PayloadProjection + " FROM requests WHERE " + SessionPredicate +
+                    " ORDER BY started_at DESC LIMIT $limit;";
                 command.Parameters.AddWithValue("$session", sessionId);
             }
 
@@ -290,7 +291,7 @@ public sealed class SqliteRunesvanerStore
 
             if (!string.IsNullOrEmpty(filter.SessionId))
             {
-                sql.Append(" AND session_id = $session");
+                sql.Append(" AND ").Append(SessionPredicate);
                 command.Parameters.AddWithValue("$session", filter.SessionId);
             }
 
@@ -631,6 +632,15 @@ public sealed class SqliteRunesvanerStore
     /// can object. Asking SQLite for one character past the limit keeps the refusal honest - a result of
     /// exactly that length is a row that was longer - without transferring the excess.
     /// </summary>
+    /// <summary>
+    /// The SQL form of <see cref="RunesvanerQueryFilter.SessionMatches"/>. A session selection of
+    /// <see cref="RunesvanerQueryFilter.NoSessionKey"/> has to reach the rows stored with a NULL session, which
+    /// an equality against the sentinel string never would; the parity test in SqliteQueryPushdownTests keeps
+    /// this and the C# predicate agreeing.
+    /// </summary>
+    private static readonly string SessionPredicate =
+        $"(session_id = $session OR ((session_id IS NULL OR session_id = '') AND $session = '{RunesvanerQueryFilter.NoSessionKey}'))";
+
     private static readonly string PayloadProjection =
         $"substr(payload, 1, {RunesvanerJsonLimits.MaxLineLength + 1})";
 

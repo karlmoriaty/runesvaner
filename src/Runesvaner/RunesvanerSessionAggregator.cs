@@ -46,6 +46,13 @@ public static class RunesvanerSessionAggregator
             .ToArray();
     }
 
+    /// <summary>
+    /// Groups records that arrived without a session identifier under <see cref="RunesvanerQueryFilter.NoSessionKey"/>,
+    /// so the key shown in a session list is a key the request query understands. An earlier version invented a
+    /// per-record <c>yyyyMMdd</c> value, which displayed as if it were a session and then selected nothing.
+    /// </summary>
     private static string SessionKey(RunesvanerRequestRecord record)
-        => record.SessionId ?? record.StartedAtUtc.ToString("yyyyMMdd");
+        => string.IsNullOrEmpty(record.SessionId)
+            ? RunesvanerQueryFilter.NoSessionKey
+            : record.SessionId;
 }

@@ -18,6 +18,40 @@ public sealed record RunesvanerQueryFilter
     /// <summary>Gets the session to restrict reads to; null or empty reads every session.</summary>
     public string? SessionId { get; init; }
 
+    /// <summary>
+    /// Gets the key that selects records captured without a session identifier.
+    /// </summary>
+    /// <remarks>
+    /// Session summaries group those records under one bucket, and the value the UI shows is the value it reads
+    /// back, so a row a person clicks has to select the same rows again. A per-record stand-in (the date, for
+    /// instance) displays as a session and then queries to nothing, which was the bug this constant exists to
+    /// prevent. It cannot collide with a real identifier: session ids are ULID-shaped and this contains spaces.
+    /// </remarks>
+    public const string NoSessionKey = "(no session)";
+
+    /// <summary>
+    /// Decides whether a record's session identifier satisfies a session selection. One method, because the
+    /// in-memory filter, the JSONL reader and the SQLite pushdown must agree; SQLite re-expresses it as SQL and
+    /// a parity test holds the two together.
+    /// </summary>
+    /// <param name="storedSessionId">The session identifier on the record, possibly absent.</param>
+    /// <param name="requestedSessionId">The session selection, or null for no selection.</param>
+    /// <returns>True when the record belongs in the result.</returns>
+    public static bool SessionMatches(string? storedSessionId, string? requestedSessionId)
+    {
+        if (string.IsNullOrEmpty(requestedSessionId))
+        {
+            return true;
+        }
+
+        if (string.Equals(requestedSessionId, NoSessionKey, StringComparison.Ordinal))
+        {
+            return string.IsNullOrEmpty(storedSessionId);
+        }
+
+        return string.Equals(storedSessionId, requestedSessionId, StringComparison.Ordinal);
+    }
+
     /// <summary>Gets the request status to restrict reads to, matched case-insensitively.</summary>
     public string? Status { get; init; }
 
@@ -84,8 +118,7 @@ public sealed record RunesvanerQueryFilter
 
         if (!string.IsNullOrEmpty(SessionId))
         {
-            selected = selected.Where(record =>
-                string.Equals(record.SessionId, SessionId, StringComparison.Ordinal));
+            selected = selected.Where(record => SessionMatches(record.SessionId, SessionId));
         }
 
         if (!string.IsNullOrWhiteSpace(Status))
