@@ -158,10 +158,12 @@ Behavior:
     public enum RunesvanerOperation
     {
         Chat,
+        Rag,
         Embeddings,
         Tool,
         VectorSearch,
         Rerank,
+        Agent,          // one step of an agent loop, recorded through StartOperation
         Unknown
     }
 
@@ -175,13 +177,15 @@ Behavior:
         ProviderQueue,
         Ttft,
         Generation,
+        Embedding,
         Tool,
         VectorSearch,
         Serialize,
         RetryWait,
         CacheLookup,
         Unaccounted,
-        Overlap
+        Overlap,
+        Rerank          // a timed rerank stage, mirrored onto an agent step (§5)
     }
 
 ---
@@ -248,6 +252,15 @@ Semantics:
         void RecordError(string requestId, RunesvanerError error);
 
         void CompleteRequest(string requestId, RunesvanerRequestResult result);
+
+        IRunesvanerOperationTrace? StartOperation(RunesvanerRequestInfo info);
+    }
+
+    public interface IRunesvanerOperationTrace : IDisposable
+    {
+        string RequestId { get; }
+        IRunesvanerRequest StartChild(RunesvanerRequestInfo info);
+        IDisposable StartTool(string toolName);
     }
 
     public interface IRunesvanerRequest : IDisposable
@@ -261,6 +274,12 @@ Semantics:
 Design intent:
 
 - `IRunesvanerRecorder` is a low-level API for custom instrumentation.
+- `StartOperation` is for one step of an agent loop: unlike an inline scope, its children stay separate records
+  linked by `ParentRequestId`, and their measured durations are mirrored onto the step as segments. It returns
+  null when the step was not recorded (sampling or a disabled pipeline), so callers fall back to `StartRequest`
+  instead of writing children that point at a missing parent.
+- `StartTool` exists because tool execution happens between model calls, where no decorator can see it; the
+  handle records the measured duration when disposed, on the success path and the throwing one.
 - Normal users only need `UseRunesvaner()` and `BeginScope()`.
 - All methods guarantee not to throw; failures are counted via self-monitoring.
 
@@ -270,7 +289,9 @@ Design intent:
         RunesvanerOperation Operation,
         string? Provider,
         string? RequestModel,
-        string? Endpoint);
+        string? Endpoint,
+        IReadOnlyDictionary<string, string>? Tags = null,
+        string? ParentRequestId = null);   // set by an operation trace, or inherited from the ambient scope
 
     public readonly record struct RunesvanerSegment(
         SegmentKind Kind,
@@ -441,11 +462,20 @@ public sealed record RunesvanerQueryFilter
     public DateTimeOffset? ToUtc { get; init; }
     public DateTimeOffset? AfterStartedAtUtc { get; init; }   // keyset cursor
     public string? AfterRequestId { get; init; }              // cursor tiebreaker
+    public string? Application { get; init; }
+    public string? Environment { get; init; }
+    public string? Feature { get; init; }
+    public string? TenantHash { get; init; }
+    public string? TraceId { get; init; }
+    public string? ParentRequestId { get; init; }              // one level of an agent tree
+    public decimal? MinCost { get; init; }
     public int Limit { get; init; }                           // default 100
 }
 ```
 
 Ordering is `StartedAtUtc DESC, RequestId DESC`; `Apply` implements the same contract in memory.
+`ParentRequestId` matches ordinally - identifiers are never case-folded, because a step's children are looked up
+by the identifier the step reported rather than by a user-typed string.
 `ReadRequestsAsync(RunesvanerQueryFilter, CancellationToken)` arrives as a default interface member,
 so third-party stores keep compiling, and `SqliteRunesvanerStore` overrides it to push every
 predicate into one query. `GetSessionAsync` and `RunesvanerRequestSummary` from the sketch above
@@ -720,6 +750,31 @@ Rules:
         o.Pricing.Mode = PricingMode.BuiltInWithUserOverride;
         o.Pricing.UserPriceTablePath = "pricing/my-prices.json";
     });
+
+### 15.5 Agent turn with tool calls
+
+```csharp
+// One record per step, with its children linked underneath it and their durations mirrored onto it.
+using var turn = recorder.StartOperation(new RunesvanerRequestInfo(
+    RunesvanerOperation.Agent, provider: null, model: null, endpoint: "agent.turn"));
+
+if (turn is not null)
+{
+    // Wrapped adapters record themselves as children of the turn: no extra call needed.
+    await chatClient.GetResponseAsync(messages, options, cancellationToken);
+
+    // Tool bodies run in application code, so they are timed here rather than by a decorator.
+    using (turn.StartTool("lookup_order"))
+    {
+        await tools.RunAsync("lookup_order", cancellationToken);
+    }
+}
+```
+
+`StartOperation` returns null when the step was not recorded, in which case the adapters inside still record
+their own requests - just unlinked. The turn's record carries a `tool` segment per invocation plus
+`tool.names`/`tool.count` tags; Studio reads one level of the tree with
+`GET /api/requests/{turn.RequestId}/children`.
 
 ---
 

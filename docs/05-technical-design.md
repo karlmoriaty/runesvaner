@@ -141,7 +141,7 @@ The core does not reference MEAI, which means integrating Semantic Kernel or oth
 | First byte | `event` | ttfb |
 | First token | `event` | ttft (first non-empty delta) |
 | Each chunk | `stream.chunk` | timestamp, delta length (content not stored) |
-| Tool call | `segment` | tool name, duration, status |
+| Tool call | `segment` | tool name, duration, status (implemented: timed by `IRunesvanerOperationTrace.StartTool`, which wraps the tool body in application code - no transport can observe it; the chat adapter additionally records the names the model asked for) |
 | Vector search | `segment` | collection, top_k, duration |
 | Completion | `request.end` | usage, cost, status, segments, error |
 | Persistence | `storage.write` | asynchronous batch |
@@ -380,7 +380,7 @@ Tables:
 | Table | Main columns |
 | --- | --- |
 | `sessions` | id, started_at, app, environment, version |
-| `requests` | id, session_id, trace_id, operation, provider, model, started_at, duration_us, ttft_us, status |
+| `requests` | id, session_id, trace_id, parent_request_id, operation, provider, model, started_at, duration_us, ttft_us, status |
 | `segments` | request_id, kind, start_offset_us, duration_us, estimated, lane |
 | `usage` | request_id, input, output, cached, reasoning, image, audio |
 | `costs` | request_id, currency, input_cost, output_cost, cached_cost, reasoning_cost, total, status, price_version |
@@ -396,8 +396,9 @@ Applied now: WAL plus a five-second busy timeout; `PRAGMA user_version` gated mi
 `ALTER TABLE` probe that swallowed failures); UTC normalized `started_at` text so ordering equals time
 ordering; indexed columns for `started_at`, `session_id`, `model`, `provider`, `status`, `app`,
 `environment`, `tenant_hash`, `feature`, and `cost_total`; and record columns `app`, `environment`,
-`tenant_hash`, `user_hash`, and `trace_id`, filled on write and backfilled from `payload` when an older
-database is opened. Not implemented: the separate `sessions`, `segments`, `usage`, `costs`, `tags`, `errors`,
+`tenant_hash`, `user_hash`, `trace_id`, and `parent_request_id`, filled on write and backfilled from `payload`
+when an older database is opened (`parent_request_id` is schema version 4, so a version 3 capture upgrades and
+indexes the agent-step link rather than needing a re-capture). Not implemented: the separate `sessions`, `segments`, `usage`, `costs`, `tags`, `errors`,
 and `budgets` tables, `tracestate`, and `runesvaner index` (JSONL to SQLite).
 
 Implemented since: `RunesvanerCaptureSources` resolves whether a data directory holds a SQLite capture or
@@ -427,8 +428,9 @@ they arrive instead of materializing the capture.
 - Read-only: does not write session files; Settings are written to a separate configuration file.
 - API:
   - `GET /api/sessions`
-  - `GET /api/requests?session=&model=&status=&minCost=`
+  - `GET /api/requests?session=&model=&status=&minCost=&parent=`
   - `GET /api/requests/{id}`
+  - `GET /api/requests/{id}/children` (one level of an agent tree, oldest first; implemented)
   - `GET /api/costs/summary`
   - `GET /api/health`
   - `POST /api/export` (optional)
