@@ -30,6 +30,22 @@ public static class RunesvanerEvidenceExtensions
 
     }
 
+    /// <summary>Records provider quota evidence when the scope collects it.</summary>
+    /// <param name="request">The active request scope.</param>
+    /// <param name="rateLimit">The parsed rate-limit fields for this response.</param>
+    public static void RecordRateLimitIfSupported(
+        this IRunesvanerRequest request,
+        RunesvanerRateLimit rateLimit)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(rateLimit);
+
+        if (request is IRunesvanerEvidenceSink sink)
+        {
+            sink.RecordRateLimit(rateLimit);
+        }
+    }
+
     /// <summary>Records a low-cardinality tag when the scope collects evidence.</summary>
     /// <param name="request">The active request scope.</param>
     /// <param name="key">Tag name.</param>

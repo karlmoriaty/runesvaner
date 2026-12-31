@@ -188,6 +188,14 @@ public sealed class RunesvanerHttpHandler : DelegatingHandler
 
         ObserveAttempt(recorderRequest, response, headersOffsetUs, headersTimestamp);
 
+        // Quota evidence is parsed whether or not the operator allowlisted any header: the record stores numbers
+        // the provider published about its own allowance, which docs/09-security-privacy.md does not classify as
+        // sensitive, while the untouched header strings remain behind the §3.3 allowlist.
+        if (ReadRateLimit(response) is { } rateLimit)
+        {
+            recorderRequest.RecordRateLimitIfSupported(rateLimit);
+        }
+
         CaptureHeaders(
             recorderRequest,
             response.Headers,
@@ -401,6 +409,46 @@ public sealed class RunesvanerHttpHandler : DelegatingHandler
 
         public bool TryReserve()
             => Interlocked.Increment(ref _used) <= _limit;
+    }
+
+    /// <summary>
+    /// Reads the quota fields a response carried, from both header collections.
+    /// </summary>
+    private static RunesvanerRateLimit? ReadRateLimit(HttpResponseMessage response)
+    {
+        var candidates = CollectRateLimitHeaders(response);
+
+        return candidates.Count == 0 ? null : RunesvanerRateLimit.FromHeaders(candidates);
+    }
+
+    private static List<KeyValuePair<string, string?>> CollectRateLimitHeaders(HttpResponseMessage response)
+    {
+        var candidates = new List<KeyValuePair<string, string?>>();
+
+        Append(candidates, response.Headers);
+        Append(candidates, response.Content?.Headers);
+
+        return candidates;
+    }
+
+    private static void Append(List<KeyValuePair<string, string?>> into, HttpHeaders? source)
+    {
+        if (source is null)
+        {
+            return;
+        }
+
+        foreach (var header in source)
+        {
+            // Filtered before joining so the ordinary headers of a large response never get materialized twice.
+            if (!RunesvanerRateLimit.IsRateLimitName(header.Key)
+                && !string.Equals(header.Key, "Retry-After", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            into.Add(new KeyValuePair<string, string?>(header.Key, string.Join(", ", header.Value)));
+        }
     }
 
     private static bool TryReadHeader(
