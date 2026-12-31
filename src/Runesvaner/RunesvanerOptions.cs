@@ -88,6 +88,17 @@ public sealed class RunesvanerOptions
     /// <summary>Gets or sets how much prompt and response content is captured.</summary>
     public ContentCaptureMode ContentCapture { get; set; } = ContentCaptureMode.None;
 
+    /// <summary>
+    /// Gets or sets the redactor applied to text stored in <see cref="ContentCaptureMode.Full"/>. Defaults to
+    /// <see cref="RunesvanerSecretRedactor.Shared"/>: prompt text is user-authored and routinely contains
+    /// pasted keys, and docs/09-security-privacy.md §3.4 forbids keys and cookies in anything the tool
+    /// writes. Set to <c>null</c> only when preserving the exact bytes of a prompt outweighs that.
+    /// </summary>
+    public IRunesvanerContentRedactor? ContentRedactor { get; set; } = RunesvanerSecretRedactor.Shared;
+
+    /// <summary>Gets or sets the maximum number of characters stored per captured text field.</summary>
+    public int MaxCapturedCharacters { get; set; } = 8_192;
+
     /// <summary>Gets or sets the retention window in days; zero disables time-based pruning.</summary>
     public int RetentionDays { get; set; }
 

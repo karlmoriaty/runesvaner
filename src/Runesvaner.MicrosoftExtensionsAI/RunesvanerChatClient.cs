@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
-using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.AI;
 
@@ -11,7 +10,7 @@ public sealed class RunesvanerChatClient : IChatClient
 {
     private readonly IChatClient _inner;
     private readonly IRunesvanerRecorder _recorder;
-    private readonly ContentCaptureMode _contentCapture;
+    private readonly RunesvanerContentPolicy _content;
     private readonly bool _recordNested;
     private readonly string? _provider;
     private readonly string? _endpoint;
@@ -23,6 +22,11 @@ public sealed class RunesvanerChatClient : IChatClient
     /// <param name="inner">The client to call.</param>
     /// <param name="recorder">The recorder that opens each request scope.</param>
     /// <param name="contentCapture">How much prompt and completion text to store.</param>
+    /// <param name="content">
+    /// Full content policy: mode, redactor, length bound, and hash salt. When supplied it wins over
+    /// <paramref name="contentCapture"/>; when omitted the mode is used with the default safeguards, which
+    /// scrub recognized secrets and bound the stored length.
+    /// </param>
     /// <param name="recordNested">Whether to record a call that is already inside a scope.</param>
     /// <param name="estimator">
     /// Estimates token counts the provider omitted. Null keeps provider usage as the only source.
@@ -43,11 +47,12 @@ public sealed class RunesvanerChatClient : IChatClient
         string? provider = null,
         string? endpoint = null,
         IReadOnlyDictionary<string, string>? tags = null,
-        MultimodalUsageMode multimodal = MultimodalUsageMode.AdditionalCounts)
+        MultimodalUsageMode multimodal = MultimodalUsageMode.AdditionalCounts,
+        RunesvanerContentPolicy? content = null)
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         _recorder = recorder ?? throw new ArgumentNullException(nameof(recorder));
-        _contentCapture = contentCapture;
+        _content = content ?? RunesvanerContentPolicy.For(contentCapture);
         _recordNested = recordNested;
         _provider = provider;
         _endpoint = endpoint;
@@ -69,7 +74,7 @@ public sealed class RunesvanerChatClient : IChatClient
 
         // Measuring token counts needs the prompt length even when no text is stored, so the scope of
         // the materialization follows whichever of the two is on.
-        var capture = _contentCapture != ContentCaptureMode.None;
+        var capture = _content.Mode != ContentCaptureMode.None;
         var measure = capture || _estimator is not null;
         var requestMessages = measure ? Materialize(messages) : messages;
         var prompt = measure ? PromptText(requestMessages) : null;
@@ -92,7 +97,10 @@ public sealed class RunesvanerChatClient : IChatClient
 
             if (capture && prompt is not null)
             {
-                request.RecordContent(BuildContent(prompt, response.Text ?? "", _contentCapture));
+                if (_content.Capture(prompt, response.Text ?? string.Empty) is { } captured)
+                {
+                    request.RecordContent(captured);
+                }
             }
 
             var usage = RunesvanerUsageEstimator.Fill(
@@ -119,7 +127,10 @@ public sealed class RunesvanerChatClient : IChatClient
         {
             if (prompt is not null)
             {
-                request.RecordContent(BuildContent(prompt, "", _contentCapture));
+                if (_content.Capture(prompt, string.Empty) is { } captured)
+                {
+                    request.RecordContent(captured);
+                }
             }
 
             request.Complete(new RunesvanerRequestResult(
@@ -132,7 +143,10 @@ public sealed class RunesvanerChatClient : IChatClient
         {
             if (prompt is not null)
             {
-                request.RecordContent(BuildContent(prompt, "", _contentCapture));
+                if (_content.Capture(prompt, string.Empty) is { } captured)
+                {
+                    request.RecordContent(captured);
+                }
             }
 
             request.Complete(new RunesvanerRequestResult(
@@ -159,7 +173,7 @@ public sealed class RunesvanerChatClient : IChatClient
             yield break;
         }
 
-        var capture = _contentCapture != ContentCaptureMode.None;
+        var capture = _content.Mode != ContentCaptureMode.None;
         var measure = capture || _estimator is not null;
         var requestMessages = measure ? Materialize(messages) : messages;
         var prompt = measure ? PromptText(requestMessages) : null;
@@ -201,7 +215,7 @@ public sealed class RunesvanerChatClient : IChatClient
             catch (OperationCanceledException)
             {
                 RecordUsage(request, usage, prompt, responseBuilder);
-                RecordCapture(request, prompt, responseBuilder, _contentCapture);
+                RecordCapture(request, prompt, responseBuilder);
                 request.Complete(new RunesvanerRequestResult(
                     RequestStatus.Cancelled,
                     Microseconds(Stopwatch.GetElapsedTime(started)),
@@ -219,7 +233,7 @@ public sealed class RunesvanerChatClient : IChatClient
             catch (Exception)
             {
                 RecordUsage(request, usage, prompt, responseBuilder);
-                RecordCapture(request, prompt, responseBuilder, _contentCapture);
+                RecordCapture(request, prompt, responseBuilder);
                 request.Complete(new RunesvanerRequestResult(
                     RequestStatus.Error,
                     Microseconds(Stopwatch.GetElapsedTime(started)),
@@ -273,7 +287,7 @@ public sealed class RunesvanerChatClient : IChatClient
         }
 
         RecordUsage(request, usage, prompt, responseBuilder);
-        RecordCapture(request, prompt, responseBuilder, _contentCapture);
+        RecordCapture(request, prompt, responseBuilder);
         request.Complete(new RunesvanerRequestResult(
             RequestStatus.Ok,
             Microseconds(Stopwatch.GetElapsedTime(started)),
@@ -303,33 +317,17 @@ public sealed class RunesvanerChatClient : IChatClient
     private static string PromptText(IEnumerable<ChatMessage> messages)
         => string.Join("\n", messages.Select(message => message.Text ?? string.Empty));
 
-    private static RunesvanerContentCapture BuildContent(
-        string prompt,
-        string response,
-        ContentCaptureMode mode)
-        => new(
-            prompt.Length,
-            Hash(prompt),
-            mode == ContentCaptureMode.Full ? prompt : null,
-            response.Length,
-            Hash(response),
-            mode == ContentCaptureMode.Full ? response : null);
-
-    private static string Hash(string text)
-        => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16];
-
-    private static void RecordCapture(
-        IRunesvanerRequest request,
-        string? prompt,
-        StringBuilder? response,
-        ContentCaptureMode mode)
+    private void RecordCapture(IRunesvanerRequest request, string? prompt, StringBuilder? response)
     {
-        if (mode == ContentCaptureMode.None || prompt is null)
+        if (_content.Mode == ContentCaptureMode.None || prompt is null)
         {
             return;
         }
 
-        request.RecordContent(BuildContent(prompt, response?.ToString() ?? "", mode));
+        if (_content.Capture(prompt, response?.ToString() ?? string.Empty) is { } captured)
+        {
+            request.RecordContent(captured);
+        }
     }
 
     // The typed audio counts are experimental in Microsoft.Extensions.AI (MEAI001). They are reached only

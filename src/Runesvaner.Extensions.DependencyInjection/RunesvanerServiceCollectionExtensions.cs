@@ -93,6 +93,21 @@ public static class RunesvanerServiceCollectionExtensions
             throw new InvalidOperationException(
                 "RunesvanerOptions.BackgroundQueueCapacity must be at least 1.");
         }
+
+        if (options.MaxCapturedCharacters < 1)
+        {
+            throw new InvalidOperationException(
+                "RunesvanerOptions.MaxCapturedCharacters must be at least 1.");
+        }
+
+        if (options.ContentCapture == ContentCaptureMode.Full && options.ContentRedactor is null)
+        {
+            // Full capture stores user-authored text. docs/09-security-privacy.md §3.4 forbids keys and
+            // cookies in anything Runesvaner writes, so capturing verbatim without a redactor must be a
+            // deliberate act with a named redactor, not the accidental result of a field left null.
+            throw new InvalidOperationException(
+                "ContentCapture.Full requires a ContentRedactor.");
+        }
     }
 }
 
