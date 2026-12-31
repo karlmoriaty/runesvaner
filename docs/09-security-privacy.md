@@ -73,6 +73,7 @@ Rules:
 
 - `user` / `tenant` are truncated SHA-256 (16 hex) with a process-level salt by default.
 - The salt is stored in a local configuration file with permissions 0600; it is not exported (implemented: `RunesvanerAttributionKeys.Tenant` and `UserId` are hashed into `TenantHash` / `UserHash` with `RunesvanerOptions.IdentificationSalt`, falling back to a random per-process salt so captures from two runs cannot be joined by tenant unless the salt is set explicitly; the raw values are dropped from the recorded tags. The 0600 salt file itself is still open, see the issue queue.)
+- `Metadata` capture hashes prompt and completion text with HMAC-SHA-256 keyed by the same identification salt, truncated to 16 hex. Plain SHA-256 was not acceptable here: a short prompt hashed unsalted can be recovered by dictionary attack, which would leak the prompt through the very mode whose purpose is not to store it. A capture file therefore identifies repeated content only to whoever holds the salt.
 - Hashing is not a promise of anonymization; the document clearly states the boundary of "correlatable, irreversible".
 - Low-sensitivity dimensions such as `model`, `provider`, and `feature` are not hashed.
 
@@ -96,7 +97,7 @@ Rules:
 
 ### 3.4 Logs
 
-- Logs do not contain Prompt, Completion, Key, or Cookie.
+- Logs do not contain Prompt, Completion, Key, or Cookie (implemented: content captured under `Full` is passed through `IRunesvanerContentRedactor` before it is stored - by default `RunesvanerSecretRedactor`, which replaces `api-key`/`Authorization` assignments, provider key prefixes, AWS access-key ids, cookies, PEM private keys, and JWTs - and the stored length is bounded by `RunesvanerOptions.MaxCapturedCharacters`, with `promptTruncated` / `responseTruncated` recorded so a cut is visible rather than silent. The redactor that produced a capture is named on the record as `content.redactorVersion`. Setting `RunesvanerOptions.ContentRedactor` to null while capturing `Full` is rejected by `AddRunesvaner`, and the decorator default is the built-in secret redactor, so storing raw user text takes a deliberate choice.)
 - Error messages record only hashes or types; sensitive content in the original exception message (which may contain the request body) is not recorded.
 - Debug logging is off by default; a warning is displayed when enabled.
 
@@ -152,7 +153,7 @@ Rules:
 | --- | --- |
 | Path traversal | All paths consist of a configured root directory + fixed subdirectories; reject `..` |
 | Symbolic links | Check that the target is not a symlink before writing; open safely using `FileOptions` |
-| Excessive permissions | Unix `0600` files, `0700` directories; Windows ACL for the current user only |
+| Excessive permissions | Unix `0600` files, `0700` directories; Windows ACL for the current user only (implemented: `RunesvanerFileSecurity` sets Unix modes and, on Windows, replaces the descriptor with a single current-user allow ACE and disables inheritance; restricting the directory is what carries the protection to `SQLITE -wal`/`-shm` created later. Filesystems without ACL support - FAT, exFAT media, shares that do not map ACLs - cannot honour this promise, and `RunesvanerFileSecurity.LastRestrictionError` reports the failure instead of staying silent) |
 | File replaced | Validate the inode/handle when opening; use exclusive writes for sensitive files |
 | Disk exhaustion | Retention policy + maximum size + circuit breaker |
 | Malicious JSONL | Limit line size, nesting depth, and field count |
