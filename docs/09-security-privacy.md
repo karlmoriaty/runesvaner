@@ -156,9 +156,31 @@ Rules:
 | Excessive permissions | Unix `0600` files, `0700` directories; Windows ACL for the current user only (implemented: `RunesvanerFileSecurity` sets Unix modes and, on Windows, replaces the descriptor with a single current-user allow ACE and disables inheritance; restricting the directory is what carries the protection to `SQLITE -wal`/`-shm` created later. Filesystems without ACL support - FAT, exFAT media, shares that do not map ACLs - cannot honour this promise, and `RunesvanerFileSecurity.LastRestrictionError` reports the failure instead of staying silent) |
 | File replaced | Validate the inode/handle when opening; use exclusive writes for sensitive files |
 | Disk exhaustion | Retention policy + maximum size + circuit breaker |
-| Malicious JSONL | Limit line size, nesting depth, and field count |
+| Malicious JSONL | Limit line size, nesting depth, and field count (implemented: `RunesvanerJsonLimits` is the single source for all three bounds and names the one a record broke; applied on the JSONL and SQLite read paths, with rejections counted for `runesvaner doctor` and Studio's health endpoint) |
 | SQLite WAL/SHM | Same permissions as the main database (0600); cleaned up on shutdown; do not accept user-specified paths |
 | Archive bomb | Compressed import is not supported; if supported, limit the decompression ratio |
+
+### 5.1 Read-path bounds
+
+A capture is an artifact that leaves the machine: it gets zipped into a bug report, pasted into an issue, and
+opened in Studio on someone's laptop. So the reader treats its own input as hostile, with three bounds published
+as one type rather than repeated as magic numbers in two storage implementations:
+
+| Bound | Constant | Why it is where it is |
+| --- | --- | --- |
+| Line size | `RunesvanerJsonLimits.MaxLineLength` | A record is a few kilobytes because captured text is bounded by the content policy; the bound has to be far above that to be believable, and far below "gigabyte" to be a defence. Checked while reading, before a line is assembled, so an over-long line costs a buffer rather than the memory it would have needed to hold it. |
+| Nesting depth | `MaxDepth` | Checked by a forward token walk, so a deeply nested document is refused before anything recurses into it. |
+| Properties per object | `MaxPropertiesPerObject` | Counted per object rather than per document, because a legitimate record holds many small objects: segments, usage, tags. |
+
+A record that breaks a bound is skipped, not fatal: one hostile line must not make a directory unreadable, which
+is also what a half-written line from a crashed process already needed. Skipping silently is the other failure
+mode - the totals then look complete - so each rejection names the bound, the source, and its position:
+
+    Parse audit: 3 skipped: 1 over the line-length bound, 1 nested too deeply, 1 not parseable
+      skipped /home/dev/.runesvaner/sessions/20261128.jsonl:4 (LineLength, 1048577 characters)
+
+`IRunesvanerReadObserver` is the seam; `RunesvanerReadAudit` is the counting implementation Studio and the CLI
+attach to a store when they open a capture.
 
 Default directories:
 

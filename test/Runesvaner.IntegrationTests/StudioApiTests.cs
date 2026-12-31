@@ -111,6 +111,54 @@ public sealed class StudioApiTests
     }
 
     [Fact]
+    public async Task Health_ReportsRecordsTheReaderRefused()
+    {
+        var dataPath = Path.Combine(
+            Path.GetTempPath(),
+            "runesvaner-studio-limits",
+            Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dataPath);
+
+        try
+        {
+            var store = new JsonlRunesvanerStore(dataPath);
+            await store.WriteAsync(Record(), TestContext.Current.CancellationToken);
+
+            // A record longer than the parse bound, which is what an attachment crafted to hurt a reader looks
+            // like. Studio must still open the capture, and must still say it dropped something.
+            var sessionFile = Directory.GetFiles(Path.Combine(dataPath, "sessions"), "*.jsonl").Single();
+            File.AppendAllText(
+                sessionFile,
+                "{\"Tags\":{\"pad\":\"" + new string('z', RunesvanerJsonLimits.MaxLineLength + 8) + "\"}}"
+                    + Environment.NewLine);
+
+            using var factory = new StudioFactory(dataPath);
+            using var client = factory.CreateClient();
+            client.DefaultRequestHeaders.Authorization =
+                new AuthenticationHeaderValue("Bearer", "test-token");
+
+            var listing = await client.GetFromJsonAsync<List<RequestRow>>(
+                "/api/requests?limit=10",
+                TestContext.Current.CancellationToken);
+
+            Assert.NotNull(listing);
+            Assert.Equal("studio-1", Assert.Single(listing!).RequestId);
+
+            var health = await client.GetFromJsonAsync<HealthResponse>(
+                "/api/health",
+                TestContext.Current.CancellationToken);
+
+            Assert.NotNull(health);
+            Assert.Equal(1, health!.SkippedRecords);
+            Assert.Contains("line-length", health.SkippedDetail, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(dataPath, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Children_ReturnsTheStepsOfOneAgentTurnInOrder()
     {
         var dataPath = Path.Combine(
@@ -169,6 +217,8 @@ public sealed class StudioApiTests
         int Partial,
         int Unknown,
         decimal Total);
+
+    private sealed record HealthResponse(int SkippedRecords, string SkippedDetail);
 
     private sealed record ChildRow(string RequestId, string Operation, long DurationUs);
 

@@ -199,6 +199,29 @@ public sealed class JsonlReadLimitTests
         Assert.Equal("bom", Assert.Single(records).RequestId);
     }
 
+    [Fact]
+    public void OverLongLine_IsRefusedWhileReadingRatherThanAfterAssemblingIt()
+    {
+        using var fixture = new Fixture();
+        fixture.Write("ok-1");
+
+        var size = 40 * 1024 * 1024;
+        fixture.Append("{\"pad\":\"" + new string('q', size) + "\"}");
+
+        var before = GC.GetTotalAllocatedBytes(true);
+        var records = JsonlRunesvanerStore.ReadAll(fixture.CaptureDirectory).ToArray();
+        var allocated = GC.GetTotalAllocatedBytes(true) - before;
+
+        Assert.Equal("ok-1", Assert.Single(records).RequestId);
+
+        // The reader stops buffering at the bound and discards the remainder of the line, so the cost of
+        // refusing a forty megabyte line is measured in megabytes. Assembling it first - what File.ReadLines
+        // does - would cost at least the UTF-16 form of the whole line.
+        Assert.True(
+            allocated < size / 3,
+            $"reading a {size / (1024 * 1024)} MB line allocated {allocated / 1024} KB");
+    }
+
     private static string Line(string requestId)
         => JsonSerializer.Serialize(
             Record(requestId),
