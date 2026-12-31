@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
 using Microsoft.Extensions.AI;
@@ -120,6 +121,10 @@ public sealed class RunesvanerChatClient : IChatClient
                 false,
                 SegmentMeasurement.Stopwatch));
 
+            // Which tools the model asked for belongs to latency analysis - a turn that requested three
+            // calls spent its time running them.
+            RecordToolNames(request, CollectToolNames(null, response.Messages.SelectMany(message => message.Contents)));
+
             request.Complete(new RunesvanerRequestResult(RequestStatus.Ok, Microseconds(elapsed), null, ResponseModel: response.ModelId));
             return response;
         }
@@ -194,6 +199,7 @@ public sealed class RunesvanerChatClient : IChatClient
         var textTimestamps = new List<long>(16);
         UsageDetails? usage = null;
         string? finishReason = null;
+        List<string>? toolNames = null;
 
         await using var enumerator = _inner
             .GetStreamingResponseAsync(requestMessages, options, cancellationToken)
@@ -216,6 +222,7 @@ public sealed class RunesvanerChatClient : IChatClient
             {
                 RecordUsage(request, usage, prompt, responseBuilder);
                 RecordCapture(request, prompt, responseBuilder);
+                RecordToolNames(request, toolNames);
                 request.Complete(new RunesvanerRequestResult(
                     RequestStatus.Cancelled,
                     Microseconds(Stopwatch.GetElapsedTime(started)),
@@ -234,6 +241,7 @@ public sealed class RunesvanerChatClient : IChatClient
             {
                 RecordUsage(request, usage, prompt, responseBuilder);
                 RecordCapture(request, prompt, responseBuilder);
+                RecordToolNames(request, toolNames);
                 request.Complete(new RunesvanerRequestResult(
                     RequestStatus.Error,
                     Microseconds(Stopwatch.GetElapsedTime(started)),
@@ -283,11 +291,14 @@ public sealed class RunesvanerChatClient : IChatClient
                 }
             }
 
+            toolNames = CollectToolNames(toolNames, update.Contents);
+
             yield return update;
         }
 
         RecordUsage(request, usage, prompt, responseBuilder);
         RecordCapture(request, prompt, responseBuilder);
+        RecordToolNames(request, toolNames);
         request.Complete(new RunesvanerRequestResult(
             RequestStatus.Ok,
             Microseconds(Stopwatch.GetElapsedTime(started)),
@@ -310,6 +321,39 @@ public sealed class RunesvanerChatClient : IChatClient
     /// <summary>Disposes the inner client.</summary>
     public void Dispose()
         => _inner.Dispose();
+
+    private static List<string>? CollectToolNames(List<string>? names, IEnumerable<AIContent> contents)
+    {
+        foreach (var content in contents)
+        {
+            // InformationalOnly marks content the provider echoed for context rather than a call the
+            // application is expected to run, so it is not counted as work asked for.
+            if (content is FunctionCallContent { InformationalOnly: false, Name: { Length: > 0 } name })
+            {
+                (names ??= []).Add(name);
+            }
+        }
+
+        return names;
+    }
+
+    private static void RecordToolNames(IRunesvanerRequest request, List<string>? names)
+    {
+        if (names is not { Count: > 0 })
+        {
+            return;
+        }
+
+        // Tool names identify application code rather than prompt text, so they are recorded even when text
+        // capture is off. The count is what explains a turn's latency; the names are tags, not metric labels,
+        // because their cardinality is unbounded (docs/06-observability-model.md §9.2).
+        request.RecordTagIfSupported(
+            "tool.requested.count",
+            names.Count.ToString(CultureInfo.InvariantCulture));
+        request.RecordTagIfSupported(
+            "tool.requested.names",
+            string.Join(',', names.Distinct(StringComparer.Ordinal)));
+    }
 
     private static IReadOnlyList<ChatMessage> Materialize(IEnumerable<ChatMessage> messages)
         => messages as IReadOnlyList<ChatMessage> ?? messages.ToList();
