@@ -5,6 +5,63 @@ namespace Runesvaner.UnitTests;
 public sealed class AttributionTests
 {
     [Fact]
+    public void DecoratorTagsUseTheSameKeyRulesAsACallBag()
+    {
+        // docs/07 defines runesvaner.tag.* as "the remainder becomes the tag name" without qualifying which bag
+        // it appears in. Only the per-call path honoured that, so an operator who set the same key on the
+        // decorator got a tag literally named runesvaner.tag.ticket and a filter that never matched it.
+        var attribution = RunesvanerAttribution.Resolve(
+            "provider",
+            null,
+            new Dictionary<string, string>
+            {
+                ["runesvaner.tag.ticket"] = "OPS-1",
+                ["runesvaner.feature"] = "summary",
+                ["custom"] = "kept-verbatim",
+            });
+
+        Assert.Equal("OPS-1", attribution.Tags!["ticket"]);
+        Assert.Equal("summary", attribution.Tags["feature"]);
+        Assert.Equal("kept-verbatim", attribution.Tags["custom"]);
+    }
+
+    [Fact]
+    public void PerCallValuesWinOverDecoratorDefaults()
+    {
+        var attribution = RunesvanerAttribution.Resolve(
+            "provider",
+            "https://default.example/v1",
+            new Dictionary<string, string> { ["runesvaner.feature"] = "from-decorator" },
+            new Dictionary<string, object?> { ["runesvaner.feature"] = "from-call" });
+
+        Assert.Equal("from-call", attribution.Tags!["feature"]);
+        Assert.Equal("https://default.example/v1", attribution.Endpoint);
+    }
+
+    [Fact]
+    public void UnreservedPerCallKeysDoNotBecomeTags()
+    {
+        // Option bags carry model parameters - temperature, max tokens, a provider's routing hints. Storing any
+        // of them as a tag would tie tag cardinality to whatever an SDK decides to pass through, and persist
+        // values nobody chose to capture. Reserved keys are the contract.
+        var attribution = RunesvanerAttribution.Resolve(
+            "provider",
+            null,
+            defaults: null,
+            new Dictionary<string, object?>
+            {
+                ["temperature"] = 0.7,
+                ["max_output_tokens"] = 512,
+                ["runesvaner.tag.trace"] = "abc",
+            });
+
+        Assert.NotNull(attribution.Tags);
+        Assert.False(attribution.Tags!.ContainsKey("temperature"));
+        Assert.False(attribution.Tags.ContainsKey("max_output_tokens"));
+        Assert.Equal("abc", attribution.Tags["trace"]);
+    }
+
+    [Fact]
     public void EndpointNormalizationDropsQueryAndFragment()
     {
         // A query string is where an api key or a prompt payload ends up.

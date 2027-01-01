@@ -67,51 +67,73 @@ public sealed record RunesvanerAttribution(
         var resolvedEndpoint = endpoint;
         Dictionary<string, string>? tags = null;
 
+        // Recognized keys are read the same way whether they arrived on the decorator or on the call. The prefix
+        // rule in docs/07 says "the remainder becomes the tag name" without qualifying which bag it lives in, and
+        // treating a constructor tag named runesvaner.tag.ticket as an opaque key would store a tag whose name is
+        // a private path - while the identical key on a call produced "ticket". One reader, one meaning.
+        void Apply(string? key, object? value, bool perCall)
+        {
+            switch (key)
+            {
+                case RunesvanerAttributionKeys.Provider when value is not null:
+                    resolvedProvider = Value(value);
+                    break;
+                case RunesvanerAttributionKeys.Endpoint when value is not null:
+                    resolvedEndpoint = Value(value);
+                    break;
+                case RunesvanerAttributionKeys.Feature when value is not null:
+                    tags ??= new Dictionary<string, string>(StringComparer.Ordinal);
+                    tags["feature"] = Value(value);
+                    break;
+                case RunesvanerAttributionKeys.PromptVersion when value is not null:
+                    tags ??= new Dictionary<string, string>(StringComparer.Ordinal);
+                    tags["prompt_version"] = Value(value);
+                    break;
+                // Tenant and user are kept under their reserved names so the recorder can replace them with
+                // salted hashes; the raw values must never reach storage.
+                case RunesvanerAttributionKeys.Tenant when value is not null:
+                    tags ??= new Dictionary<string, string>(StringComparer.Ordinal);
+                    tags[RunesvanerAttributionKeys.Tenant] = Value(value);
+                    break;
+                case RunesvanerAttributionKeys.UserId when value is not null:
+                    tags ??= new Dictionary<string, string>(StringComparer.Ordinal);
+                    tags[RunesvanerAttributionKeys.UserId] = Value(value);
+                    break;
+                case var prefixed when prefixed is not null
+                    && prefixed.StartsWith(RunesvanerAttributionKeys.TagPrefix, StringComparison.Ordinal)
+                    && prefixed.Length > RunesvanerAttributionKeys.TagPrefix.Length
+                    && value is not null:
+                    tags ??= new Dictionary<string, string>(StringComparer.Ordinal);
+                    tags[prefixed[RunesvanerAttributionKeys.TagPrefix.Length..]] = Value(value);
+                    break;
+                case { Length: > 0 } plain when value is not null && !perCall:
+                    // A decorator tag is written by the operator as the tag name they want, so it is kept as
+                    // spelled. An unrecognized key in a per-call bag is NOT stored: option bags carry model
+                    // parameters (temperature, max tokens, a provider's own routing hints), and letting any of
+                    // them become a tag would widen tag cardinality per release of the SDK and could persist a
+                    // value nobody intended to capture. Per-call attribution therefore goes through the reserved
+                    // keys above.
+                    tags ??= new Dictionary<string, string>(StringComparer.Ordinal);
+                    tags[plain] = Value(value);
+                    break;
+                default:
+                    break;
+            }
+        }
+
         if (defaults is not null)
         {
-            tags = new Dictionary<string, string>(defaults, StringComparer.Ordinal);
+            foreach (var entry in defaults)
+            {
+                Apply(entry.Key, entry.Value, perCall: false);
+            }
         }
 
         if (additionalProperties is not null)
         {
             foreach (var property in additionalProperties)
             {
-                switch (property.Key)
-                {
-                    case RunesvanerAttributionKeys.Provider when property.Value is not null:
-                        resolvedProvider = Value(property.Value);
-                        break;
-                    case RunesvanerAttributionKeys.Endpoint when property.Value is not null:
-                        resolvedEndpoint = Value(property.Value);
-                        break;
-                    case RunesvanerAttributionKeys.Feature when property.Value is not null:
-                        tags ??= [];
-                        tags["feature"] = Value(property.Value);
-                        break;
-                    case RunesvanerAttributionKeys.PromptVersion when property.Value is not null:
-                        tags ??= [];
-                        tags["prompt_version"] = Value(property.Value);
-                        break;
-                    // Tenant and user are kept under their reserved names so the recorder can replace them
-                    // with salted hashes; the raw values must never reach storage.
-                    case RunesvanerAttributionKeys.Tenant when property.Value is not null:
-                        tags ??= [];
-                        tags[RunesvanerAttributionKeys.Tenant] = Value(property.Value);
-                        break;
-                    case RunesvanerAttributionKeys.UserId when property.Value is not null:
-                        tags ??= [];
-                        tags[RunesvanerAttributionKeys.UserId] = Value(property.Value);
-                        break;
-                    case var key when key is not null &&
-                        key.StartsWith(RunesvanerAttributionKeys.TagPrefix, StringComparison.Ordinal) &&
-                        key.Length > RunesvanerAttributionKeys.TagPrefix.Length &&
-                        property.Value is not null:
-                        tags ??= [];
-                        tags[key[RunesvanerAttributionKeys.TagPrefix.Length..]] = Value(property.Value);
-                        break;
-                    default:
-                        break;
-                }
+                Apply(property.Key, property.Value, perCall: true);
             }
         }
 
