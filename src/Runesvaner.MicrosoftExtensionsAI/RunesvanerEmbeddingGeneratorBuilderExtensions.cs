@@ -13,7 +13,9 @@ public static class RunesvanerEmbeddingGeneratorBuilderExtensions
         string? endpoint = null,
         IReadOnlyDictionary<string, string>? tags = null,
         IRunesvanerTokenEstimator? estimator = null,
-        MultimodalUsageMode multimodal = MultimodalUsageMode.AdditionalCounts)
+        MultimodalUsageMode multimodal = MultimodalUsageMode.AdditionalCounts,
+        ContentCaptureMode contentCapture = ContentCaptureMode.None,
+        RunesvanerContentPolicy? content = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(recorder);
@@ -25,7 +27,9 @@ public static class RunesvanerEmbeddingGeneratorBuilderExtensions
             endpoint,
             tags,
             estimator,
-            multimodal));
+            multimodal,
+            contentCapture,
+            content));
         return builder;
     }
 
@@ -49,7 +53,12 @@ public static class RunesvanerEmbeddingGeneratorBuilderExtensions
                 options?.Provider,
                 options?.Endpoint,
                 estimator: options?.TokenEstimator,
-                multimodal: options?.MultimodalUsage ?? MultimodalUsageMode.AdditionalCounts);
+                multimodal: options?.MultimodalUsage ?? MultimodalUsageMode.AdditionalCounts,
+
+                // The configured capture mode has to reach this decorator too: otherwise ContentCapture.Metadata
+                // or .Full in AddRunesvaner would silently apply to chat calls and not to embedding calls, and an
+                // operator auditing what left their document set would get a half answer.
+                content: options?.BuildContentPolicy());
         });
 
         return builder;

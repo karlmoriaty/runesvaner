@@ -15,6 +15,7 @@ public sealed class RunesvanerEmbeddingGenerator
     private readonly IReadOnlyDictionary<string, string>? _tags;
     private readonly IRunesvanerTokenEstimator? _estimator;
     private readonly MultimodalUsageMode _multimodal;
+    private readonly RunesvanerContentPolicy _content;
 
     /// <summary>Creates a recording decorator around an inner embedding generator.</summary>
     /// <param name="inner">The generator to call.</param>
@@ -24,6 +25,8 @@ public sealed class RunesvanerEmbeddingGenerator
     /// <param name="tags">Tags attached to every recorded call.</param>
     /// <param name="estimator">Estimates the input token count when the provider omits usage.</param>
     /// <param name="multimodal">How much multimodal usage to read from the provider report.</param>
+    /// <param name="contentCapture">How much of the embedded text to capture; none by default.</param>
+    /// <param name="content">Full content policy, overriding <paramref name="contentCapture"/>.</param>
     public RunesvanerEmbeddingGenerator(
         IEmbeddingGenerator<string, Embedding<float>> inner,
         IRunesvanerRecorder recorder,
@@ -31,7 +34,9 @@ public sealed class RunesvanerEmbeddingGenerator
         string? endpoint = null,
         IReadOnlyDictionary<string, string>? tags = null,
         IRunesvanerTokenEstimator? estimator = null,
-        MultimodalUsageMode multimodal = MultimodalUsageMode.AdditionalCounts)
+        MultimodalUsageMode multimodal = MultimodalUsageMode.AdditionalCounts,
+        ContentCaptureMode contentCapture = ContentCaptureMode.None,
+        RunesvanerContentPolicy? content = null)
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         _recorder = recorder ?? throw new ArgumentNullException(nameof(recorder));
@@ -40,6 +45,7 @@ public sealed class RunesvanerEmbeddingGenerator
         _tags = tags;
         _estimator = estimator;
         _multimodal = multimodal;
+        _content = content ?? RunesvanerContentPolicy.For(contentCapture);
     }
 
     /// <summary>Generates embeddings and records batch metadata and usage.</summary>
@@ -84,9 +90,12 @@ public sealed class RunesvanerEmbeddingGenerator
             }
         }
 
-        // Embeddings are billed for the input, so the text has to be measured locally when the
-        // provider does not report usage. It is measured here and never stored.
-        var inputText = _estimator is null ? null : string.Join("\n", inputs);
+        // Embeddings are billed for the input, so the text has to be measured locally when the provider does
+        // not report usage. The same joined text is what a content capture stores: one record per batch, in the
+        // order the caller passed, so PromptLength below is the same quantity the usage estimate was derived
+        // from rather than a second, unreconcilable measurement of it.
+        var capture = _content.Mode != ContentCaptureMode.None;
+        var inputText = _estimator is not null || capture ? string.Join("\n", inputs) : null;
 
         using var request = _recorder.StartRequest(new RunesvanerRequestInfo(
             RunesvanerOperation.Embeddings,
@@ -98,6 +107,18 @@ public sealed class RunesvanerEmbeddingGenerator
         // Without the ambient context the HTTP handler cannot attribute connect and upload segments,
         // which is why an embedding call used to show a total duration and nothing else.
         using var context = RunesvanerRequestContext.Begin(request);
+
+        // Recorded before the call, not after it: the batch worth looking at is the one that failed - an
+        // embedding request rejected for a document that was too long, or for a rate limit, is exactly the case
+        // where the caller needs to know what was sent. Nothing about the response is captured: an embedding is
+        // a vector, and the dimensions already have a tag.
+        if (capture && inputText is not null)
+        {
+            if (_content.Capture(inputText, null) is { } captured)
+            {
+                request.RecordContent(captured);
+            }
+        }
 
         var started = Stopwatch.GetTimestamp();
 
