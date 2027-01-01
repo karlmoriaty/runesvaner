@@ -23,7 +23,9 @@ public sealed class JsonlRunesvanerStore : IRunesvanerStore
         TimeProvider? timeProvider = null,
         RunesvanerOptions? options = null)
     {
-        _directory = Path.GetFullPath(directory);
+        // Validated before anything is created or tightened: this constructor writes into the directory and
+        // restricts its permissions, so an unexamined configured path is the dangerous case (docs/09 §5).
+        _directory = RunesvanerDataPath.Validate(directory, nameof(RunesvanerOptions.StoragePath));
         _sessionsDirectory = Path.Combine(_directory, "sessions");
         _timeProvider = timeProvider ?? TimeProvider.System;
         _retentionDays = options?.RetentionDays ?? 0;

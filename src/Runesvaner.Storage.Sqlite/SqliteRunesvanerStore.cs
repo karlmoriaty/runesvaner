@@ -59,10 +59,13 @@ public sealed class SqliteRunesvanerStore
     {
         _readObserver = readObserver;
     
+        // The database file's directory is the capture root this store creates sidecars in and tightens, so the
+        // root is validated rather than the file name (docs/09 §5).
         var fullPath = Path.GetFullPath(databasePath);
         var directory = Path.GetDirectoryName(fullPath);
         if (!string.IsNullOrEmpty(directory))
         {
+            directory = RunesvanerDataPath.Validate(directory, "RunesvanerOptions.StoragePath (or RUNESVANER_DATA_PATH)");
             Directory.CreateDirectory(directory);
             RunesvanerFileSecurity.RestrictDirectory(directory);
         }
