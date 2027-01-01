@@ -606,3 +606,10 @@
     grid-template-columns: 1fr;
   }
 }
+
+.waterfallSummary {
+  color: var(--muted);
+  font-size: 11px;
+  margin-top: 6px;
+  text-align: right;
+}
