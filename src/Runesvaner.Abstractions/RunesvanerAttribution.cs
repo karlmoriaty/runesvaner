@@ -119,6 +119,45 @@ public sealed record RunesvanerAttribution(
     }
 
     /// <summary>
+    /// Resolves attribution from an option bag whose values are annotated as non-null, such as Semantic
+    /// Kernel's <c>PromptExecutionSettings.ExtensionData</c>, applying exactly the same rules as
+    /// <see cref="Resolve"/>.
+    /// </summary>
+    /// <param name="provider">Provider configured on the decorator.</param>
+    /// <param name="endpoint">Endpoint configured on the decorator.</param>
+    /// <param name="defaults">Tags configured on the decorator.</param>
+    /// <param name="extensionData">The per-call bag, or null.</param>
+    /// <returns>The resolved attribution.</returns>
+    /// <remarks>
+    /// The two bags differ by a nullability annotation and nothing else - at runtime they are the same
+    /// constructed type, which is exactly why <see cref="Resolve"/> cannot grow a second overload for the second
+    /// shape: the signatures would be indistinguishable. This entry point copies the pairs instead of aliasing
+    /// the dictionary behind a reinterpreted view. Aliasing would be a one-allocation saving against a real
+    /// hazard: the borrowed type permits writing a null into a bag whose owner promises never to contain one.
+    /// An option bag is a handful of entries read once per call, so the copy is the cheaper side of that trade.
+    /// </remarks>
+    public static RunesvanerAttribution ResolveExtensionData(
+        string? provider,
+        string? endpoint,
+        IReadOnlyDictionary<string, string>? defaults,
+        IDictionary<string, object>? extensionData)
+    {
+        if (extensionData is null || extensionData.Count == 0)
+        {
+            return Resolve(provider, endpoint, defaults);
+        }
+
+        var pairs = new Dictionary<string, object?>(extensionData.Count, StringComparer.Ordinal);
+
+        foreach (var entry in extensionData)
+        {
+            pairs[entry.Key] = entry.Value;
+        }
+
+        return Resolve(provider, endpoint, defaults, pairs);
+    }
+
+    /// <summary>
     /// Strips the query and fragment from an endpoint. URLs may carry keys and prompt data in their
     /// query string, so only the addressed resource is recorded (docs/09-security-privacy.md §6.2).
     /// </summary>
