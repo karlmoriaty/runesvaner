@@ -396,7 +396,14 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
             // unexplained", and Studio renders the first case as such.
             if (segments.Length > 0)
             {
-                segments = [.. segments, .. RunesvanerSegmentDerivation.Derive(segments, result.DurationUs)];
+                var derived = RunesvanerSegmentDerivation.Derive(segments, result.DurationUs);
+
+                if (derived.Count > 0)
+                {
+                    // Rebuilt only when something was added: copying the array to append nothing would put an
+                    // allocation on every completed request for no information.
+                    segments = [.. segments, .. derived];
+                }
             }
 
             // A quota header describes the response it arrived with. When a retry produced a second response, the

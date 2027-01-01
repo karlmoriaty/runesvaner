@@ -162,6 +162,14 @@ public static class RunesvanerSegmentDerivation
         IReadOnlyList<RunesvanerSegment> segments,
         long durationUs)
     {
+        if (IsFullyCovered(segments, durationUs))
+        {
+            // The common case for an instrumented call: contiguous rows that add up to the total. Nothing is
+            // added, so nothing is allocated - which matters because this runs on every completed request and
+            // docs/05 §6.1 puts the whole record path inside a 2 KB budget per operation.
+            return [];
+        }
+
         var totals = Measure(segments, durationUs);
         var derived = new List<RunesvanerSegment>(totals.Gaps.Count + totals.Overlaps.Count);
 
@@ -169,6 +177,36 @@ public static class RunesvanerSegmentDerivation
         derived.AddRange(totals.Overlaps);
 
         return derived;
+    }
+
+    /// <summary>
+    /// Reports whether the rows already explain the whole duration: contiguous from zero, no gaps, no
+    /// simultaneity. Deliberately conservative - it returns false for anything it cannot prove, including
+    /// segments that arrive out of order, so no derivation is skipped on a guess.
+    /// </summary>
+    private static bool IsFullyCovered(IReadOnlyList<RunesvanerSegment> segments, long durationUs)
+    {
+        if (segments.Count == 0 || durationUs <= 0)
+        {
+            return false;
+        }
+
+        var cursor = 0L;
+
+        for (var i = 0; i < segments.Count; i++)
+        {
+            var start = Math.Max(0, segments[i].StartOffsetUs);
+            var length = Math.Max(0, segments[i].DurationUs);
+
+            if (start != cursor)
+            {
+                return false;
+            }
+
+            cursor = start + length;
+        }
+
+        return cursor == durationUs;
     }
 
     private static RunesvanerSegment Gap(long startUs, long durationUs)
