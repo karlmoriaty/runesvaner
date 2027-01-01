@@ -705,6 +705,13 @@ Notes:
 - Both streaming and non-streaming methods must be implemented.
 - The decorator forwards `Dispose` to the inner instance.
 - Does not capture sensitive fields in `ChatOptions` (such as the API key).
+- `RunesvanerEmbeddingGenerator` takes the same content policy as the chat decorator
+  (`RunesvanerOptions.BuildContentPolicy`), and `UseRunesvaner()` on an embedding builder applies it. Before that,
+  the configured `ContentCapture` reached chat calls and quietly not embedding calls, which made a document set
+  look uncaptured in exactly the audits where it matters.
+- An embedding batch is captured as one joined prompt (see `docs/09-security-privacy.md` §3.1), recorded before the
+  call so a rejected batch still shows what was sent. No response side is stored: the vectors are not text, and
+  `embedding.dimensions` / `embedding.count` already describe them.
 
 ---
 

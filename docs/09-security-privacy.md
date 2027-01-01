@@ -69,6 +69,18 @@ Rules:
 - `Full` is retained for 7 days by default and is not included in regular aggregate exports.
 - `Full` does not change the default OTLP export behavior; redaction is mandatory before export.
 
+**Batch capture (embeddings).** An embedding call sends a batch, and it is captured as **one** prompt field holding
+the texts joined in the caller's order - the same string the local token estimate is measured from, so the length
+reported in a detail panel is the basis of the cost rather than a second, unreconcilable number. There is no response
+side: a returned vector is not text, and its dimensions are already a tag. Per-input capture is deliberately not done;
+the record has one content slot, so splitting would either have to drop entries or invent a second schema for one
+operation. `embedding.count` on the tag says how many documents the stored text stands for.
+
+Capture stays behind the same three levels (`None` default), the same limits, and the same mandatory redaction: a
+batch is usually the customer document set, which is the most sensitive thing this tool ever sees, and the failure
+case worth reading is a rejected batch, so the capture is recorded before the call returns rather than after it
+succeeds.
+
 ### 3.2 Hashing and identifiers
 
 - `user` / `tenant` are truncated SHA-256 (16 hex) with a process-level salt by default.
