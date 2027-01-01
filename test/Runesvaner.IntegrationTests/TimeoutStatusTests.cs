@@ -19,7 +19,7 @@ public sealed class TimeoutStatusTests
         await using var server = new SilentServer();
 
         var status = await RunAsync(
-            new HttpClient { Timeout = TimeSpan.FromMilliseconds(150) },
+            new HttpClient { Timeout = TimeSpan.FromMilliseconds(750) },
  $"http://127.0.0.1:{server.Port}/",
             cancelCaller: false);
 
@@ -137,58 +137,95 @@ public sealed class TimeoutStatusTests
         public void Dispose() => http.Dispose();
     }
 
-    /// <summary>Accepts the connection and then says nothing, so the only way out is a deadline.</summary>
+    /// <summary>
+    /// Accepts the connection, drains the request, and then never answers. Draining matters: the first version of
+    /// this helper left the request bytes unread, and on Windows that produced a socket error before the client's
+    /// own deadline, so the test failed on the shape of the connection rather than on the thing it means to
+    /// measure. The loop also keeps accepting on its own task per connection, because the client's deadline is
+    /// only interesting if the connection actually succeeded.
+    /// </summary>
     private sealed class SilentServer : IAsyncDisposable
     {
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
-        private readonly List<Task> _handlers = [];
+        private readonly CancellationTokenSource _closing = new();
+        private Task _acceptLoop;
 
         public SilentServer()
         {
             _listener.Start();
             Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
-
-            for (var i = 0; i < 4; i++)
-            {
-                _handlers.Add(Task.Run(AcceptAsync));
-            }
+            _acceptLoop = Task.Run(AcceptLoopAsync);
         }
 
         public int Port { get; }
 
-        private async Task AcceptAsync()
+        private async Task AcceptLoopAsync()
         {
             try
             {
-                while (await _listener.AcceptTcpClientAsync() is { } client)
+                while (!_closing.IsCancellationRequested)
                 {
-                    // Hold the connection open without responding: a client that stops is a timeout, a client
-                    // that is refused gets a connection error and would test nothing here.
-                    _ = client;
-                    await Task.Delay(Timeout.Infinite);
+                    var client = await _listener.AcceptTcpClientAsync(_closing.Token);
+                    _ = Task.Run(() => HoldAsync(client, _closing.Token));
                 }
             }
             catch (Exception)
             {
-                // Shutdown.
+                // Expected when the listener stops at dispose.
+            }
+        }
+
+        private static async Task HoldAsync(TcpClient client, CancellationToken closing)
+        {
+            using (client)
+            {
+                try
+                {
+                    var stream = client.GetStream();
+                    var buffer = new byte[4096];
+
+                    // Read what the client sent, so the connection is genuinely established and awaiting a
+                    // response - that is the state a hung provider produces.
+                    while (true)
+                    {
+                        var read = await stream.ReadAsync(buffer);
+                        if (read == 0)
+                        {
+                            return;
+                        }
+
+                        var text = System.Text.Encoding.ASCII.GetString(buffer, 0, read);
+                        if (text.Contains("\r\n\r\n", StringComparison.Ordinal))
+                        {
+                            break;
+                        }
+                    }
+
+                    // Stay silent past any reasonable client timeout.
+                    await Task.Delay(TimeSpan.FromSeconds(30), closing);
+                }
+                catch (Exception)
+                {
+                    // The client hangs up when its deadline fires; that is the point of the test.
+                }
             }
         }
 
         public async ValueTask DisposeAsync()
         {
+            _closing.Cancel();
             _listener.Stop();
 
-            foreach (var handler in _handlers)
+            try
             {
-                try
-                {
-                    await handler.WaitAsync(TimeSpan.FromSeconds(1));
-                }
-                catch (Exception)
-                {
-                    // The accept loop ends by cancellation at dispose.
-                }
+                await _acceptLoop.WaitAsync(TimeSpan.FromSeconds(2));
             }
+            catch (Exception)
+            {
+                // The accept loop exits by cancellation.
+            }
+
+            _closing.Dispose();
         }
     }
 
