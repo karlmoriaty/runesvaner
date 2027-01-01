@@ -95,7 +95,7 @@ Rationale for ULID: time-sortable, string-safe, and requires no database sequenc
 | `estimated` | bool | Yes | Whether it is an estimate |
 | `measurement` | enum | Yes | `stopwatch` / `http_diagnostic` / `derived` / `residual` |
 | `lane` | int | No | Parallel grouping, default 0 |
-| `status` | enum | No | `ok` / `error` / `cancelled` |
+| `status` | enum | No | `ok` / `error` / `cancelled` / `timeout` (implemented: a client or gateway deadline is recorded as `timeout`, not folded into `cancelled` - `RunesvanerCancellation`) |
 | `attributes` | map | No | Low-cardinality supplementary information |
 
 ### 5.2 Segment Kinds
@@ -117,6 +117,29 @@ Rationale for ULID: time-sortable, string-safe, and requires no database sequenc
 | `cache_lookup` | Cache query start | Return | stopwatch |
 | `unaccounted` | Residual | — | residual |
 | `overlap` | Parallel overlap | — | residual |
+
+### 5.2.0 Producers per kind (implemented)
+
+A kind with no producer is a legend entry that can never light up, and a table of formulas nobody can satisfy.
+This states who writes each row, which is also what Studio's per-kind colours are allowed to assume:
+
+| Kind | Written by |
+| --- | --- |
+| `queue` | `Runesvaner.Http`, from scope open to the first send inside the handler |
+| `connect`, `upload`, `provider_queue`, `tls` (probe) | `Runesvaner.Http` |
+| `ttft`, `generation`, `embedding` | the MEAI/SK/VectorData decorators |
+| `tool` | `IRunesvanerOperationTrace.StartTool` and tool children of a step |
+| `rerank` | a rerank child opened inside an agent step |
+| `retry_wait` | the recorder, from transport retry evidence (the wait between a failed attempt and its retry) |
+| `vector_search` | the VectorData decorator |
+| `unaccounted`, `overlap` | derived at completion by `RunesvanerSegmentDerivation`, stored by the recorder |
+| `serialize`, `auth`, `cache_lookup` | **application code only**, through `IRunesvanerRequest.RecordSegment` - this library cannot see a serializer, a token fetch, or its own cache from outside |
+
+The last row is the honest answer to "the legend has entries that never appear": the kinds stay (an application that
+wraps a token refresh has somewhere to put it), and the interface is responsible for the distinction between "no
+data" and "no instrumentation", which is what §5.4 asks of it. `ttfb` is not in this table because nothing produces
+it yet - the field exists on the stream stats and has no writer, and the transport-level evidence member it needs is
+filed separately rather than back-filled from token timing, which would be a different quantity wearing its name.
 
 ### 5.2.1 Measured sources (M2, 2026-11-27)
 
@@ -142,6 +165,28 @@ Rationale for ULID: time-sortable, string-safe, and requires no database sequenc
 - `tps = output_tokens / generation_seconds`
 - `overlap = sum(parallel durations) - union(parallel intervals)`
 - `unaccounted = total_duration - union(all non-residual intervals)`
+
+### 5.3.1 Residual and overlap (implemented)
+
+`RunesvanerSegmentDerivation.Measure` owns the arithmetic of §5.3 and the recorder stores its result in the record
+when a request has at least one segment: one `unaccounted` row per interval no segment covers (marked
+`measurement: residual`, `estimated: true`) and one `overlap` row per interval where two or more segments were in
+flight at once (`measurement: derived`, with `lane` carrying the concurrency count). Storing them rather than
+recomputing per view is what keeps the record, the Studio waterfall, the CLI report, and a JSONL export opened a
+month later describing the same call - the same reason `provider_queue` and `retry_wait` are written and not
+re-derived.
+
+Two rules that are easy to get wrong and are asserted by tests:
+
+- **A gap at the start is a gap.** The sweep begins at zero rather than at the first segment, so a request whose
+  first measured interval starts 400µs in reports those 400µs instead of hiding them.
+- **Touching is not overlapping.** Segments that meet at an instant (upload ends where provider-queue begins)
+  produce no overlap row; only real simultaneity does. Overlap is reported as the interval and the concurrency,
+  never as a scalar smuggled into a bar.
+
+A record with **no** segments gains nothing. "Nothing was instrumented" and "everything is unexplained" are
+different facts, and Studio renders the first as an empty waterfall on purpose; turning it into a full-width grey
+bar would claim a measurement that never happened.
 
 ### 5.4 Display Rules
 
