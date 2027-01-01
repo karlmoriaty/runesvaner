@@ -71,10 +71,22 @@ public sealed class AgentStepAcceptanceTests
 
         // A duration per tool, and the two are distinguishable: a single aggregate would have hidden which
         // call cost the turn its time. Sleep never returns early, so the lower bounds hold.
+        // Each tool carries its own measured span, which is what the acceptance asks for ("a duration per
+        // tool"). Only lower bounds are asserted, and deliberately no ordering between the two: the sleeps are
+        // 30ms and 10ms, but a contended runner reschedules between them - a full-suite run measured 30.4ms then
+        // 45.3ms and the ordering assertion failed on a scheduler, not on a bug. A captured duration is only a
+        // claim that time was spent, not that one call beat another.
         Assert.True(
-            tools[0].DurationUs >= 20_000 && tools[0].DurationUs > tools[1].DurationUs,
-            $"expected per-tool durations to track the work, got {tools[0].DurationUs} then {tools[1].DurationUs}");
-        Assert.True(tools[1].DurationUs >= 5_000);
+            tools[0].DurationUs >= 20_000,
+            $"the first tool reported {tools[0].DurationUs} us for a call that slept 30 ms");
+        Assert.True(
+            tools[1].DurationUs >= 5_000,
+            $"the second tool reported {tools[1].DurationUs} us for a call that slept 10 ms");
+
+        // Ordering that IS guaranteed by construction: the second invocation started after the first.
+        Assert.True(
+            tools[1].StartOffsetUs >= tools[0].StartOffsetUs,
+            $"tool offsets went backwards: {tools[0].StartOffsetUs} then {tools[1].StartOffsetUs}");
 
         Assert.Equal("2", parent.Tags!["tool.count"]);
         Assert.Equal("lookup_order,send_email", parent.Tags["tool.names"]);
