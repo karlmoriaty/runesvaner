@@ -97,10 +97,10 @@ public sealed class RunesvanerVectorSearchable<TRecord> : IVectorSearchable<TRec
 
                 result = enumerator.Current;
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException exception)
             {
                 request.Complete(new RunesvanerRequestResult(
-                    RequestStatus.Cancelled,
+                    RunesvanerCancellation.Classify(exception, cancellationToken),
                     Microseconds(Stopwatch.GetElapsedTime(started)),
                     null));
                 throw;
