@@ -732,6 +732,21 @@ Implementation approach:
 - Chat is still recorded via MEAI middleware to avoid duplication.
 - If the SK version does not support filters, use a decorator.
 
+Per-call attribution (implemented): the decorator reads `PromptExecutionSettings.ExtensionData` through
+`RunesvanerAttribution.ResolveExtensionData`, so `runesvaner.feature`, `runesvaner.prompt_version`,
+`runesvaner.tenant`, `runesvaner.user`, `runesvaner.provider`, `runesvaner.endpoint`, and `runesvaner.tag.*` keys
+set on a kernel's execution settings behave as they do on `ChatOptions.AdditionalProperties` — per-call values win
+over the decorator's configuration, tenant and user are replaced by salted hashes before storage, and the endpoint
+keeps having its query and fragment discarded.
+
+That entry point exists as a separate method rather than an overload because the two bags differ only in the
+nullability annotation of their value type, which the compiler erases: `IDictionary<string, object>` and
+`IDictionary<string, object?>` are the same constructed type, so two overloads could not be distinguished, while
+passing the kernel's bag to the existing parameter is a generic invariance warning. Copying the pairs into the
+nullable-annotated shape is the honest resolution — aliasing the dictionary would allow writing a null into a bag
+whose owner promises none — and an option bag is a handful of entries read once per call. A missing or empty bag
+short-circuits before the copy, since that is the ordinary case.
+
 ---
 
 ## 11. VectorData integration (M3)

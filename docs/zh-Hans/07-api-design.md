@@ -559,6 +559,18 @@ public static class RunesvanerCaptureSources
 - Chat 仍通过 MEAI 中间件记录，避免重复。
 - 若 SK 版本不支持 filter，则用装饰器。
 
+逐次调用的归属（已实现）：装饰器会通过 `RunesvanerAttribution.ResolveExtensionData` 读取
+`PromptExecutionSettings.ExtensionData`，因此写在 kernel 执行设置里的 `runesvaner.feature`、
+`runesvaner.prompt_version`、`runesvaner.tenant`、`runesvaner.user`、`runesvaner.provider`、`runesvaner.endpoint`
+以及 `runesvaner.tag.*`，与写在 `ChatOptions.AdditionalProperties` 上的效果一致——逐次调用的值优先于装饰器配置，
+tenant 与 user 在落盘前替换为加盐哈希，endpoint 依旧丢弃 query 与 fragment。
+
+之所以是独立方法而不是重载：两种 bag 的差别只在值类型的可空注记，而该注记在编译后消失——
+`IDictionary<string, object>` 与 `IDictionary<string, object?>` 是同一个构造类型，因此无法声明两个可区分的重载，
+而把 kernel 的 bag 直接传给既有参数会触发泛型不变性告警。把条目复制进可空注记的形状是诚实的做法：直接别名会让
+调用方往一个承诺不含 null 的 bag 中写入 null；而 option bag 每次调用只读几项。缺失或为空的 bag 会在复制之前短路，
+因为那才是常态。
+
 ---
 
 ## 11. VectorData 集成（M3）
