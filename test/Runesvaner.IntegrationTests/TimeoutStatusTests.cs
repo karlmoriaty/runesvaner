@@ -29,12 +29,34 @@ public sealed class TimeoutStatusTests
     [Fact]
     public async Task ACallersOwnCancelIsRecordedAsCancelled()
     {
-        var status = await RunAsync(
-            new HttpClient(),
-            "http://127.0.0.1:1/",
-            cancelCaller: true);
+        // Cancelled while genuinely in flight. An earlier version of this test connected to a closed port and
+        // relied on HttpClient checking the token before the socket; on Windows that order differs and the call
+        // fails as a connection error instead, so the cancellation is now produced the way an application
+        // produces it - a wait that the caller stops.
+        var status = await RunCancelAsync();
 
         Assert.Equal("Cancelled", status);
+    }
+
+    private static async Task<string> RunCancelAsync()
+    {
+        var store = new CapturingStore();
+        var recorder = new RunesvanerRecorder(store, new RunesvanerOptions { Enabled = true });
+
+        using var client = new RunesvanerChatClient(
+            new WaitingChatClient(),
+            recorder,
+            ContentCaptureMode.None);
+
+        using var source = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => client.GetResponseAsync(
+                new[] { new ChatMessage(ChatRole.User, "hello") },
+                new ChatOptions(),
+                source.Token));
+
+        return Assert.Single(store.Records).Status;
     }
 
     private static async Task<string> RunAsync(HttpClient inner, string url, bool cancelCaller)
@@ -65,6 +87,31 @@ public sealed class TimeoutStatusTests
 
         Assert.False(store.Records.Count == 0, "the call was recorded nowhere");
         return Assert.Single(store.Records).Status;
+    }
+
+    /// <summary>Waits on the caller's token, which is what a cancelled application call looks like.</summary>
+    private sealed class WaitingChatClient : IChatClient
+    {
+        public async Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken);
+            return new ChatResponse(new ChatMessage(ChatRole.Assistant, "never reached"));
+        }
+
+        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+        public void Dispose()
+        {
+        }
     }
 
     /// <summary>An IChatClient whose only work is a real HTTP call, so the deadline is the framework's.</summary>
