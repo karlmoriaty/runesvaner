@@ -167,14 +167,40 @@ Rules (implemented: `RunesvanerHeaderPolicy`, `RunesvanerHttpHandler`):
 
 | Threat | Mitigation |
 | --- | --- |
-| Path traversal | All paths consist of a configured root directory + fixed subdirectories; reject `..` |
-| Symbolic links | Check that the target is not a symlink before writing; open safely using `FileOptions` |
+| Path traversal | All paths consist of a configured root directory + fixed subdirectories; reject `..` (implemented: `RunesvanerDataPath.Validate` rejects `..` on the configured text before `GetFullPath` can collapse it, and the subdirectory names are fixed by the stores) |
+| Symbolic links | Check that the target is not a symlink before writing; open safely using `FileOptions` (implemented: a configured root that *is* a link is refused outright, because both the writes and the permission change below would land wherever the link points) |
 | Excessive permissions | Unix `0600` files, `0700` directories; Windows ACL for the current user only (implemented: `RunesvanerFileSecurity` sets Unix modes and, on Windows, replaces the descriptor with a single current-user allow ACE and disables inheritance; restricting the directory is what carries the protection to `SQLITE -wal`/`-shm` created later. Filesystems without ACL support - FAT, exFAT media, shares that do not map ACLs - cannot honour this promise, and `RunesvanerFileSecurity.LastRestrictionError` reports the failure instead of staying silent) |
 | File replaced | Validate the inode/handle when opening; use exclusive writes for sensitive files |
 | Disk exhaustion | Retention policy + maximum size + circuit breaker |
 | Malicious JSONL | Limit line size, nesting depth, and field count (implemented: `RunesvanerJsonLimits` is the single source for all three bounds and names the one a record broke; applied on the JSONL and SQLite read paths, with rejections counted for `runesvaner doctor` and Studio's health endpoint) |
 | SQLite WAL/SHM | Same permissions as the main database (0600); cleaned up on shutdown; do not accept user-specified paths |
 | Archive bomb | Compressed import is not supported; if supported, limit the decompression ratio |
+
+### 5.0 Configured roots
+
+A capture root is not merely somewhere to read: opening one creates its `sessions/` layout or its database and
+sidecars, and tightens the directory's permissions so the files created later inherit the protection. On Windows
+that tightening *replaces* the directory's DACL with an owner-only one. So a root that arrives from configuration
+nobody typed - a cloned repository's `appsettings.json`, a `RUNESVANER_DATA_PATH` inherited from a CI image, a
+`--path` completed from history - has to be judged before any of that happens, not merely normalized.
+
+`RunesvanerDataPath.Validate` accepts a root when one of these is true, and refuses it otherwise:
+
+| Case | Verdict | Why |
+| --- | --- | --- |
+| Path does not exist yet | accepted | Nothing is there to damage; the store creates and owns it |
+| Existing but empty | accepted | same |
+| Already a capture (`sessions/`, `runesvaner.db`, or a `.jsonl` carrying a `runesvaner.event.` envelope) | accepted | re-opening one's own data must not be blocked by the guard |
+| Named for the purpose (`.runesvaner`, `*runesvaner*`, `*capture*`) | accepted | the operator chose this directory for the tool, even if it holds files the tool did not write |
+| Filesystem root, the user's home, a device or UNC namespace, a symlink | refused | these are the places a mis-set variable points, and they are the ones whose permissions cannot be restored from the tool that broke them |
+| Existing, non-empty, and not a capture | refused | tightening it would change access to somebody's unrelated data |
+
+The refusal is surfaced by each entry point that takes a configured root - the stores' constructors,
+`Studio:DataPath` at startup, and every CLI command with `--path` - and the CLI exits 2 rather than falling back to
+the default, because a report that silently reads a different directory looks exactly like a report of nothing.
+
+An unreadable existing directory is treated as non-empty: the conservative answer to "should I change permissions
+here" is no.
 
 ### 5.1 Read-path bounds
 
