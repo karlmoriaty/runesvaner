@@ -37,7 +37,7 @@ public static class RunesvanerCaptureSources
         string dataPath,
         IRunesvanerReadObserver? readObserver = null)
         => HasSqliteDatabase(dataPath)
-            ? new SqliteRunesvanerStore(Path.Combine(dataPath, DatabaseFileName), options: null, readObserver)
+            ? SqliteRunesvanerStore.OpenForReading(Path.Combine(dataPath, DatabaseFileName), readObserver)
             : new JsonlRunesvanerQueryStore(dataPath, readObserver);
 
     /// <summary>
@@ -58,9 +58,9 @@ public static class RunesvanerCaptureSources
             return [.. JsonlRunesvanerStore.ReadAll(dataPath, readObserver)];
         }
 
-        using var store = new SqliteRunesvanerStore(
+        // Both entry points are readers: a report command must not migrate the capture it was handed.
+        using var store = SqliteRunesvanerStore.OpenForReading(
             Path.Combine(dataPath, DatabaseFileName),
-            options: null,
             readObserver);
 
         return store

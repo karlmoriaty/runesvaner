@@ -11,6 +11,7 @@ public sealed class SqliteRunesvanerStore
         IRunesvanerQueryStore,
         IRunesvanerCapabilityAwareQueryStore,
         IRunesvanerStreamingQueryStore,
+        IRunesvanerOpenInfo,
         IDisposable
 {
     private const int PruneInterval = 64;
@@ -42,7 +43,162 @@ public sealed class SqliteRunesvanerStore
     private readonly int _retentionDays;
     private readonly long _maxStorageBytes;
     private readonly IRunesvanerReadObserver? _readObserver;
+
+    /// <summary>
+    /// The columns filters are pushed into, which a capture written by an older version may not have. They are
+    /// derived from the payload, so a read can fall back to filtering in memory; a read must never add them,
+    /// because migrating somebody else's attachment is not what a report command asked for.
+    /// </summary>
+    private static readonly (string Column, string Predicate)[] FilterColumns =
+    [
+        ("session_id", nameof(RunesvanerQueryFilter.SessionId)),
+        ("app", nameof(RunesvanerQueryFilter.Application)),
+        ("environment", nameof(RunesvanerQueryFilter.Environment)),
+        ("feature", nameof(RunesvanerQueryFilter.Feature)),
+        ("tenant_hash", nameof(RunesvanerQueryFilter.TenantHash)),
+        ("trace_id", nameof(RunesvanerQueryFilter.TraceId)),
+        ("parent_request_id", nameof(RunesvanerQueryFilter.ParentRequestId)),
+        ("cost_total", "MinCost/MaxCost"),
+    ];
+
+    /// <summary>True for the reader instance created by <see cref="OpenForReading"/>.</summary>
+    private readonly string[] _missingColumns;
     private int _writes;
+
+    private string _openMode;
+    private readonly bool _reader;
+
+    /// <summary>
+    /// Opens an existing capture for reading, without creating, migrating, tightening, or otherwise writing it.
+    /// </summary>
+    /// <param name="databasePath">The database file.</param>
+    /// <param name="readObserver">Receives payloads the reader refused to parse.</param>
+    /// <returns>A query store over the capture.</returns>
+    /// <remarks>
+    /// A capture is routinely read from a file somebody else produced - an attachment, a directory unpacked for
+    /// an issue, a mount that must not change - while the writer path in this class creates tables, backfills
+    /// derived columns, bumps <c>user_version</c>, and rewrites row text. docs/05-technical-design.md §10 says Studio
+    /// does not write session files, which a migrating open contradicts outright: the version bump cannot be
+    /// undone by the person who sent the file, and a schema version is one-way.
+    /// <para>
+    /// SQLite has a real constraint here: a read-only connection to a WAL-mode database has to be able to use the
+    /// shared-memory file, so a capture left mid-write can fail to open this way. Rather than fall back to a
+    /// writable handle in silence, the fallback sets <c>PRAGMA query_only</c> before anything else runs and reports
+    /// itself through <see cref="OpenMode"/>, so Studio and the CLI can say which kind of open actually happened.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="FileNotFoundException">No database file exists at that path.</exception>
+    public static SqliteRunesvanerStore OpenForReading(
+        string databasePath,
+        IRunesvanerReadObserver? readObserver = null)
+    {
+        var fullPath = Path.GetFullPath(databasePath);
+
+        if (!File.Exists(fullPath))
+        {
+            throw new FileNotFoundException(
+                $"No Runesvaner SQLite capture at {fullPath}.", fullPath);
+        }
+
+        // The directory of an attachment is not a capture root being prepared for writing, so the rules that
+        // guard permission changes do not apply - but a traversal or device path is still not something to open.
+        var directory = Path.GetDirectoryName(fullPath);
+
+        if (!string.IsNullOrEmpty(directory))
+        {
+            RunesvanerDataPath.ValidateRootShapeOnly(directory, "capture path");
+        }
+
+        var store = new SqliteRunesvanerStore(fullPath, readObserver);
+
+        return store;
+    }
+
+    /// <summary>
+    /// Reader constructor: opens read-only, and on failure reopens with the engine refusing writes.
+    /// </summary>
+    private SqliteRunesvanerStore(string fullPath, IRunesvanerReadObserver? readObserver)
+    {
+        _databasePath = fullPath;
+        _readObserver = readObserver;
+        _reader = true;
+        _openMode = "read-only";
+
+        var readOnly = new SqliteConnectionStringBuilder
+        {
+            DataSource = fullPath,
+            Mode = SqliteOpenMode.ReadOnly,
+            Pooling = false,
+        };
+
+        var connection = new SqliteConnection(readOnly.ToString());
+        _connection = connection;
+
+        try
+        {
+            connection.Open();
+            Probe();
+            _missingColumns = MissingFilterColumns();
+            return;
+        }
+        catch (SqliteException) when (!File.Exists(fullPath + "-wal"))
+        {
+            // Nothing to recover: the file itself is unreadable, so a writable fallback would only risk damage.
+            connection.Dispose();
+            throw;
+        }
+        catch (SqliteException)
+        {
+            connection.Dispose();
+        }
+
+        // Writable handle, writes refused by the engine before any statement of ours runs.
+        var fallback = new SqliteConnectionStringBuilder
+        {
+            DataSource = fullPath,
+            Pooling = false,
+        };
+
+        var fallbackConnection = new SqliteConnection(fallback.ToString());
+        _connection = fallbackConnection;
+
+        try
+        {
+            fallbackConnection.Open();
+            Execute("PRAGMA query_only = ON;");
+            Probe();
+            _openMode = "query-only";
+            _missingColumns = MissingFilterColumns();
+        }
+        catch (Exception)
+        {
+            fallbackConnection.Dispose();
+            throw;
+        }
+    }
+
+    private void Probe()
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = "SELECT id FROM requests LIMIT 1;";
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            // A read-only open of a WAL capture still has to reach the last committed frame.
+        }
+    }
+
+    /// <summary>Gets how the capture is open: <c>read-write</c>, <c>read-only</c>, or <c>query-only</c>.</summary>
+    public string OpenMode => _openMode;
+
+    /// <inheritdoc />
+    public bool IsReadOnly => _reader && string.Equals(_openMode, "read-only", StringComparison.Ordinal);
+
+    /// <inheritdoc />
+        /// <inheritdoc />
+    public IReadOnlyList<string> MissingDerivedColumns => _missingColumns;
+
+    IReadOnlyList<string> IRunesvanerOpenInfo.MissingDerivedColumns => _missingColumns;
 
     /// <summary>Opens or creates the SQLite store at the supplied database path.</summary>
     /// <param name="databasePath">Where the database lives.</param>
@@ -81,6 +237,7 @@ public sealed class SqliteRunesvanerStore
         };
         var connection = new SqliteConnection(settings.ToString());
         _connection = connection;
+        _openMode = "read-write";
 
         try
         {
@@ -92,6 +249,7 @@ public sealed class SqliteRunesvanerStore
             Execute($"PRAGMA busy_timeout = {BusyTimeoutMilliseconds};");
 
             EnsureSchema();
+            _missingColumns = [];
             RunesvanerFileSecurity.RestrictFile(fullPath);
         }
         catch
@@ -109,6 +267,15 @@ public sealed class SqliteRunesvanerStore
     public ValueTask WriteAsync(RunesvanerRequestRecord record, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+
+        if (_reader)
+        {
+            // The failure without this is an opaque SQLITE_READONLY a few statements later, on a capture the
+            // caller believed they were reading.
+            throw new InvalidOperationException(
+                $"The SQLite capture at '{_databasePath}' was opened for reading. Use the recording store "
+                + "(RunesvanerOptions.StoreFactory / StorageMode) to write, or open this path for writing.");
+        }
         var payload = JsonSerializer.Serialize(record, RunesvanerJsonContext.Default.RunesvanerRequestRecord);
 
         lock (_gate)
@@ -184,6 +351,17 @@ public sealed class SqliteRunesvanerStore
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+
+        if (!string.IsNullOrEmpty(sessionId) && Missing("session_id"))
+        {
+            return new ValueTask<IReadOnlyList<RunesvanerRequestRecord>>(
+                ReadFilteredInMemory(
+                    new RunesvanerQueryFilter { SessionId = sessionId, Limit = limit },
+                    sessionId,
+                    afterStartedAt: null,
+                    afterRequestId: null,
+                    limit));
+        }
 
         lock (_gate)
         {
@@ -281,12 +459,55 @@ public sealed class SqliteRunesvanerStore
     /// Builds the filtered, ordered, keyset-paged query. Shared by the single-read and the streaming path so
     /// the two cannot drift into returning different sets for the same filter.
     /// </summary>
+    /// <summary>
+    /// Runs a filtered page in memory because a predicate needs a derived column this file does not have.
+    /// </summary>
+    /// <remarks>
+    /// Read-only opens never migrate, so an older capture is filtered from the payloads it does contain. That is
+    /// slower and the disclosure says so through <see cref="MissingDerivedColumns"/>, but it returns the
+    /// same rows the pushdown path would: the predicate contract lives in <c>RunesvanerQueryFilter.Apply</c>.
+    /// </remarks>
+    private List<RunesvanerRequestRecord> ReadFilteredInMemory(
+        RunesvanerQueryFilter filter,
+        string? sessionId,
+        DateTimeOffset? afterStartedAt,
+        string? afterRequestId,
+        int limit)
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = "SELECT " + PayloadProjection + " FROM requests;";
+
+            var records = ReadPayloads(command);
+
+            if (!string.IsNullOrEmpty(sessionId))
+            {
+                filter = filter with { SessionId = sessionId };
+            }
+
+            var effective = filter with
+            {
+                AfterStartedAtUtc = afterStartedAt ?? filter.AfterStartedAtUtc,
+                AfterRequestId = afterRequestId ?? filter.AfterRequestId,
+                Limit = Math.Max(1, limit),
+            };
+
+            return [.. effective.Apply(records)];
+        }
+    }
+
     private List<RunesvanerRequestRecord> ReadFilteredPage(
         RunesvanerQueryFilter filter,
         DateTimeOffset? afterStartedAt,
         string? afterRequestId,
         int limit)
     {
+        if (NeedsMissingColumn(filter, sessionId: null))
+        {
+            return ReadFilteredInMemory(filter, sessionId: null, afterStartedAt, afterRequestId, limit);
+        }
+
         lock (_gate)
         {
             using var command = _connection.CreateCommand();
@@ -551,6 +772,77 @@ public sealed class SqliteRunesvanerStore
         using var command = _connection.CreateCommand();
         command.CommandText = "PRAGMA user_version;";
         return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// Reports which filter-backed columns this file does not have yet.
+    /// </summary>
+    private string[] MissingFilterColumns()
+    {
+        var present = ReadColumnNames();
+        var missing = new List<string>();
+
+        foreach (var (column, _) in FilterColumns)
+        {
+            if (!present.Contains(column, StringComparer.OrdinalIgnoreCase))
+            {
+                missing.Add(column);
+            }
+        }
+
+        return [.. missing];
+    }
+
+    private bool Missing(string column)
+        => Array.IndexOf(_missingColumns, column) >= 0;
+
+    /// <summary>
+    /// Reports whether a filter needs a column this file lacks. The answer decides between one indexed query and
+    /// an in-memory pass, so a v2 capture can be reported on without being migrated first.
+    /// </summary>
+    private bool NeedsMissingColumn(RunesvanerQueryFilter filter, string? sessionId)
+    {
+        if (_missingColumns.Length == 0)
+        {
+            return false;
+        }
+
+        if ((!string.IsNullOrEmpty(sessionId) || !string.IsNullOrEmpty(filter.SessionId)) && Missing("session_id"))
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(filter.Application) && Missing("app"))
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(filter.Environment) && Missing("environment"))
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(filter.Feature) && Missing("feature"))
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(filter.TenantHash) && Missing("tenant_hash"))
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(filter.TraceId) && Missing("trace_id"))
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(filter.ParentRequestId) && Missing("parent_request_id"))
+        {
+            return true;
+        }
+
+        return (filter.MinCost is not null || filter.MaxCost is not null) && Missing("cost_total");
     }
 
     private List<string> ReadColumnNames()

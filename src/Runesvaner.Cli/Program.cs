@@ -242,7 +242,26 @@ static int Doctor(string path)
     // one-line diagnosis instead of a guess about which format was written. The audit is the other half of
     // that sentence: a capture can also be readable in part, which no record count reveals on its own.
     var audit = new RunesvanerReadAudit();
-    var records = RunesvanerCaptureSources.ReadAll(path, audit);
+
+    // Opened through the query surface so the doctor can report *how* the capture was opened: reading an
+    // attachment must not migrate it, and an operator comparisoning two machines needs to know whether this run
+    // could have written anything (docs/05 §10 for Studio, docs/09 §7 for untrusted files).
+    var reader = RunesvanerCaptureSources.Open(path, audit);
+    List<RunesvanerRequestRecord> records;
+
+    try
+    {
+        records = [.. reader
+            .ReadRequestsAsync(null, RunesvanerQueryFilter.Unbounded, CancellationToken.None)
+            .AsTask()
+            .GetAwaiter()
+            .GetResult()];
+    }
+    finally
+    {
+        (reader as IDisposable)?.Dispose();
+    }
+
     var backend = RunesvanerCaptureSources.Describe(path);
 
     Console.WriteLine("Runesvaner doctor");
@@ -250,6 +269,12 @@ static int Doctor(string path)
     Console.WriteLine($"OS: {Environment.OSVersion}");
     Console.WriteLine($"Data path: {fullPath}");
     Console.WriteLine($"Capture backend: {backend}");
+    Console.WriteLine(reader is IRunesvanerOpenInfo disclosure
+        ? $"Opened: {disclosure.OpenMode}"
+        + (disclosure.MissingDerivedColumns.Count > 0
+            ? $" (without: {string.Join(", ", disclosure.MissingDerivedColumns)}; filters run in memory)"
+            : string.Empty)
+        : "Opened: not reported by this store");
     Console.WriteLine($"Sessions directory exists: {Directory.Exists(Path.Combine(fullPath, "sessions"))}");
     Console.WriteLine($"Database exists: {File.Exists(Path.Combine(fullPath, RunesvanerCaptureSources.DatabaseFileName))}");
     Console.WriteLine($"Records: {records.Count}");

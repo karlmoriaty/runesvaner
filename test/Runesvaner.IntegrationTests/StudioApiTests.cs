@@ -1,10 +1,12 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Runesvaner;
 using Runesvaner.Storage.Jsonl;
+using Runesvaner.Storage.Sqlite;
 
 namespace Runesvaner.IntegrationTests;
 
@@ -266,6 +268,86 @@ public sealed class StudioApiTests
         }
     }
 
+    [Fact]
+    public async Task Health_SaysHowTheCaptureWasOpened()
+    {
+        // "No records" and "I could not safely read your file" look the same in a UI unless the endpoint states
+        // which of them happened. Studio claims it does not write to the capture (docs/05 §10), so the claim has
+        // to be visible rather than implied by the absence of a write.
+        var dataPath = Path.Combine(
+            Path.GetTempPath(),
+            "runesvaner-studio-openmode",
+            Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dataPath);
+
+        try
+        {
+            var store = new JsonlRunesvanerStore(dataPath);
+            await store.WriteAsync(Record(), TestContext.Current.CancellationToken);
+
+            using var factory = new StudioFactory(dataPath);
+            using var client = factory.CreateClient();
+            client.DefaultRequestHeaders.Authorization =
+                new AuthenticationHeaderValue("Bearer", "test-token");
+
+            var health = await client.GetFromJsonAsync<HealthResponse>(
+                "/api/health",
+                TestContext.Current.CancellationToken);
+
+            Assert.NotNull(health);
+            Assert.Equal("read-only", health!.OpenMode);
+            Assert.Empty(health.MissingDerivedColumns);
+
+            // The case that actually risks a write: Studio asked to show a SQLite capture. A writable open here
+            // would migrate the file - so the assertion is not "it works" but "it did not claim read-write".
+            var sqlitePath = Path.Combine(
+                Path.GetTempPath(),
+                "runesvaner-studio-sqlite-openmode",
+                Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(sqlitePath);
+
+            try
+            {
+                var database = Path.Combine(sqlitePath, "runesvaner.db");
+
+                using (var writer = new SqliteRunesvanerStore(database))
+                {
+                    await writer.WriteAsync(Record(), TestContext.Current.CancellationToken);
+                    await writer.FlushAsync(TestContext.Current.CancellationToken);
+                }
+
+                var hash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(database)));
+
+                using var sqliteFactory = new StudioFactory(sqlitePath);
+                using var sqliteClient = sqliteFactory.CreateClient();
+                sqliteClient.DefaultRequestHeaders.Authorization =
+                    new AuthenticationHeaderValue("Bearer", "test-token");
+
+                var sqliteHealth = await sqliteClient.GetFromJsonAsync<HealthResponse>(
+                    "/api/health",
+                    TestContext.Current.CancellationToken);
+
+                Assert.NotNull(sqliteHealth);
+                Assert.Contains(sqliteHealth!.OpenMode, new[] { "read-only", "query-only" });
+
+                var sessions = await sqliteClient.GetFromJsonAsync<List<object>>(
+                    "/api/sessions",
+                    TestContext.Current.CancellationToken);
+                Assert.NotEmpty(sessions!);
+
+                Assert.Equal(hash, Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(database))));
+            }
+            finally
+            {
+                Directory.Delete(sqlitePath, recursive: true);
+            }
+        }
+        finally
+        {
+            Directory.Delete(dataPath, recursive: true);
+        }
+    }
+
     private sealed record CostRow(
         string Provider,
         string Model,
@@ -275,7 +357,11 @@ public sealed class StudioApiTests
         int Unknown,
         decimal Total);
 
-    private sealed record HealthResponse(int SkippedRecords, string SkippedDetail);
+    private sealed record HealthResponse(
+        int SkippedRecords,
+        string SkippedDetail,
+        string OpenMode,
+        string[] MissingDerivedColumns);
 
     private sealed record ChildRow(string RequestId, string Operation, long DurationUs);
 

@@ -5,10 +5,20 @@ public sealed class InMemoryRunesvanerStore
     : IRunesvanerStore,
         IRunesvanerQueryStore,
         IRunesvanerCapabilityAwareQueryStore,
-        IRunesvanerStreamingQueryStore
+        IRunesvanerStreamingQueryStore,
+        IRunesvanerOpenInfo
 {
     private readonly object _gate = new();
     private readonly List<RunesvanerRequestRecord> _records = new();
+
+    /// <inheritdoc />
+    public string OpenMode => "in-memory";
+
+    /// <inheritdoc />
+    public bool IsReadOnly => false;
+
+    /// <inheritdoc />
+    public IReadOnlyList<string> MissingDerivedColumns => [];
 
     /// <summary>Stores one request record in memory.</summary>
     public ValueTask WriteAsync(
