@@ -308,7 +308,7 @@ New dependencies must answer:
 | Threat | Scenario | Mitigation |
 | --- | --- | --- |
 | Spoofing | Forged Studio requests | Local token + Host/Origin validation |
-| Tampering | Tampered JSONL / price table | Checksums; open read-only; version field |
+| Tampering | Tampered JSONL / price table | Checksums; open read-only (implemented: the SQLite read path opens with `Mode=ReadOnly` and never migrates - see `SqliteRunesvanerStore.OpenForReading`, and `IRunesvanerOpenInfo` reports which kind of open actually happened); version field |
 | Repudiation | Cannot prove data provenance | session_id, timestamp, schema version |
 | Information Disclosure | Prompt leakage | Not collected by default; export redaction; file permissions |
 | Denial of Service | Many requests cause queue growth | Backpressure, drop oldest, circuit breaker |

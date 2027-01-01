@@ -426,7 +426,7 @@ they arrive instead of materializing the capture.
 - Static assets: embedded into the CLI after build, or placed under `wwwroot`.
 - Binding: `127.0.0.1`, random port; `Host` header validation; CORS disabled.
 - Authentication: generate a 32-byte token at startup, URL `?token=`; API uses `Authorization: Bearer`.
-- Read-only: does not write session files; Settings are written to a separate configuration file.
+- Read-only: does not write session files; Settings are written to a separate configuration file. (implemented: Studio opens a SQLite capture through `SqliteRunesvanerStore.OpenForReading`, which skips schema migration entirely - migrating would bump `user_version`, a one-way change to a file Studio was only asked to display. Filters over derived columns the file lacks run in memory, and `/api/health` reports `openMode` with the missing columns so a slower in-memory read is visible rather than mysterious. If the strictly read-only handle cannot be established, the reader reopens with `PRAGMA query_only` and reports `query-only` instead of claiming read-only.)
 - API:
   - `GET /api/sessions`
   - `GET /api/requests?session=&model=&status=&minCost=&parent=`
