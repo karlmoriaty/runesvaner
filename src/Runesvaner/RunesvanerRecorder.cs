@@ -388,6 +388,17 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
                 observed = _rateLimit;
             }
 
+            // docs/06 §5.3 defines residual and overlap as computed values, and they are stored rather than
+            // derived per reader so that Studio, the CLI, the OTLP exporter, and a JSONL export opened a month
+            // later all describe the same call the same way - the same reason provider_queue and retry_wait are
+            // written into the record instead of reconstructed at display time. A record with no segments is
+            // left alone: "nothing was instrumented" is a different and honest statement from "all of it is
+            // unexplained", and Studio renders the first case as such.
+            if (segments.Length > 0)
+            {
+                segments = [.. segments, .. RunesvanerSegmentDerivation.Derive(segments, result.DurationUs)];
+            }
+
             // A quota header describes the response it arrived with. When a retry produced a second response, the
             // later one is the state the caller is actually in, so the transport's observation replaces what the
             // scope itself reported rather than the other way round.
