@@ -185,6 +185,40 @@ Strategy:
 - Multi-version package references (via conditional compilation or separate projects).
 - On failure, adapt first; do not require users to upgrade.
 
+### 5.3 Query-Store Conformance (implemented)
+
+Every `IRunesvanerQueryStore` implementation is judged against one shared suite
+(`test/Runesvaner.UnitTests/QueryStoreConformance*.cs`), because the storage interface is a plugin point and a
+backend nobody tests is a backend nobody can rely on.
+
+Targets today: the in-memory store, SQLite (read through a read-only handle, the way a tool reads it), the JSONL
+interchange store, and a minimal store that implements only the mandatory members with no capability declaration -
+which is the shape an outside integration compiles to.
+
+The oracle is `RunesvanerQueryFilter.Apply`, the contract's own in-memory implementation. Each backend must agree
+with it on: newest-first ordering with the identifier as tiebreaker, every predicate (including case handling and
+the reserved no-session key), the keyset cursor walking a capture without gaps or repeats, cost bounds when
+declared, batch-versus-stream agreement, fetch-by-identifier agreement, and the session listing against the
+aggregator. File-backed targets additionally prove that reading leaves the capture's bytes alone and that records
+survive close-and-reopen of the same location.
+
+Two properties this suite deliberately does not assert:
+
+- **Ordering inside a store that does not implement the filtered overload.** Such a store routes through the
+  default interface member, which fetches and lets `Apply` sort; a mutation that reversed the store's own ordering
+  was therefore *not* detected, and that is the correct outcome rather than a gap: the contract owns ordering
+  precisely so a simple backend cannot get it wrong. A store that does implement the overload is held to it - the
+  same mutation there reddened three checks.
+- **Absence of sidecar files.** Reading a write-ahead-logged database may create its wal-index; the assertion is
+  about the capture's own bytes, not the directory listing.
+
+Checks were verified by mutation rather than by trusting they pass: making SQLite compare the parent link
+case-insensitively produced `expected [], got [r-05, r-04, r-03]`, and dropping the identifier tiebreaker from the
+SQLite page query failed the ordering, cursor, and predicate checks.
+
+Adding a backend means one new descriptor plus the same one-line facts. That is the point: the contract is a test
+target, not a paragraph.
+
 ### 5.2 OTel Mapping
 
 - Use fixed Runesvaner events, export as OTLP, and validate the fields.
