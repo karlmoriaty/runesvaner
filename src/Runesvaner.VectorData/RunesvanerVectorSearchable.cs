@@ -14,18 +14,42 @@ public sealed class RunesvanerVectorSearchable<TRecord> : IVectorSearchable<TRec
     private readonly IRunesvanerRecorder _recorder;
     private readonly string _collectionName;
     private readonly string? _provider;
+    private readonly string? _endpoint;
+    private readonly IReadOnlyDictionary<string, string>? _tags;
 
     /// <summary>Creates a recording decorator around a vector searchable collection.</summary>
+    /// <param name="inner">The searchable collection being wrapped.</param>
+    /// <param name="recorder">Recorder that opens each retrieval scope.</param>
+    /// <param name="collectionName">Collection name, stored as the <c>vector.collection</c> tag.</param>
+    /// <param name="provider">Provider recorded with each retrieval.</param>
+    /// <param name="endpoint">
+    /// Endpoint recorded with each retrieval. The query and fragment are discarded before storage, so a signed
+    /// store URL (shared access signatures in particular) cannot become a captured value.
+    /// </param>
+    /// <param name="tags">
+    /// Attribution applied to every retrieval through this decorator - feature, prompt version, tenant, user, and
+    /// <c>runesvaner.tag.*</c> keys, resolved by the same rules as the chat and embedding paths.
+    /// </param>
+    /// <remarks>
+    /// <c>VectorSearchOptions&lt;TRecord&gt;</c> exposes Filter, VectorProperty, Skip, IncludeVectors, and
+    /// ScoreThreshold and nothing else: there is no per-call attribute bag in the shipped abstractions, so this
+    /// configuration is the only channel a retrieval has for attribution. Wiring one would mean inventing a
+    /// side channel no other consumer of the collection would populate (issue #53).
+    /// </remarks>
     public RunesvanerVectorSearchable(
         IVectorSearchable<TRecord> inner,
         IRunesvanerRecorder recorder,
         string collectionName,
-        string? provider = null)
+        string? provider = null,
+        string? endpoint = null,
+        IReadOnlyDictionary<string, string>? tags = null)
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         _recorder = recorder ?? throw new ArgumentNullException(nameof(recorder));
         _collectionName = collectionName ?? throw new ArgumentNullException(nameof(collectionName));
         _provider = provider;
+        _endpoint = endpoint;
+        _tags = tags;
     }
 
     /// <summary>Searches the collection and records retrieval latency and search options.</summary>
@@ -48,11 +72,23 @@ public sealed class RunesvanerVectorSearchable<TRecord> : IVectorSearchable<TRec
             yield break;
         }
 
-        var tags = new Dictionary<string, string>(StringComparer.Ordinal)
+        // Attribution is resolved per retrieval rather than cached: it is cheap, and it keeps the reserved-key
+        // handling (salted tenant and user hashes, endpoint normalization) in the one place that defines it.
+        var attribution = RunesvanerAttribution.Resolve(_provider, _endpoint, _tags);
+        var tags = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        if (attribution.Tags is { } configured)
         {
-            ["vector.collection"] = _collectionName,
-            ["vector.top_k"] = top.ToString(CultureInfo.InvariantCulture)
-        };
+            foreach (var tag in configured)
+            {
+                tags[tag.Key] = tag.Value;
+            }
+        }
+
+        // The measured facts are written last, so a configured tag that happens to share one of these names
+        // cannot make a retrieval claim a top_k it did not use.
+        tags["vector.collection"] = _collectionName;
+        tags["vector.top_k"] = top.ToString(CultureInfo.InvariantCulture);
 
         if (options?.Skip is { } skip)
         {
@@ -73,9 +109,9 @@ public sealed class RunesvanerVectorSearchable<TRecord> : IVectorSearchable<TRec
 
         using var request = _recorder.StartRequest(new RunesvanerRequestInfo(
             RunesvanerOperation.VectorSearch,
-            _provider,
+            attribution.Provider,
             null,
-            null,
+            attribution.Endpoint,
             tags));
         using var context = RunesvanerRequestContext.Begin(request);
 
