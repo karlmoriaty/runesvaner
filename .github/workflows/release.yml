@@ -1,0 +1,70 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    name: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build
+        run: dotnet build Runesvaner.sln -c Release
+
+      - name: Test
+        run: dotnet test Runesvaner.sln -c Release --no-build
+
+      - name: Pack
+        run: dotnet pack Runesvaner.sln -c Release --no-build -o artifacts/packages
+
+      - name: Verify packages
+        run: |
+          count=$(ls artifacts/packages/*.nupkg | wc -l)
+          test "$count" -eq 10 || { echo "Expected 10 packages, found $count" >&2; ls artifacts/packages; exit 1; }
+
+          if ls artifacts/packages/Runesvaner.Sample.* >/dev/null 2>&1; then
+            echo "Sample projects must not be packed." >&2
+            exit 1
+          fi
+
+          for package in artifacts/packages/*.nupkg; do
+            unzip -l "$package" | grep -q "README.md" || { echo "Missing README in $package" >&2; exit 1; }
+          done
+
+      - name: Publish to NuGet
+        if: env.NUGET_API_KEY != ''
+        run: |
+          for package in artifacts/packages/*.nupkg; do
+            dotnet nuget push "$package" \
+              --api-key "$NUGET_API_KEY" \
+              --source https://api.nuget.org/v3/index.json \
+              --skip-duplicate
+          done
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" artifacts/packages/*.nupkg --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" artifacts/packages/*.nupkg \
+              --title "Runesvaner ${GITHUB_REF_NAME#v}" \
+              --generate-notes
+          fi
