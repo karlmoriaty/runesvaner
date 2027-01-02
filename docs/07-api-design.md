@@ -504,7 +504,10 @@ Rules:
 ### 6.1 Attribution and estimation
 
 `RunesvanerAttribution.Resolve` merges a decorator configuration with a per-request option bag
-(`ChatOptions.AdditionalProperties`). Known keys:
+(`ChatOptions.AdditionalProperties`), and `ResolveExtensionData` accepts an option bag whose values are
+annotated non-null (Semantic Kernel's `PromptExecutionSettings.ExtensionData`) under the same rules: the value
+annotation is erased at compile time, so a per-bag overload is not declarable and passing one bag to the other
+parameter is a generic-invariance diagnostic. Known keys:
 
 | Key | Effect |
 | --- | --- |
@@ -512,7 +515,27 @@ Rules:
 | `runesvaner.endpoint` | endpoint tag, normalized (query and fragment discarded) |
 | `runesvaner.feature` | `feature` tag, which budget thresholds group by |
 | `runesvaner.prompt_version` | `prompt_version` tag |
+| `runesvaner.tenant` | replaced by a salted, truncated hash in the `tenant_hash` column; the raw value is never stored |
+| `runesvaner.user` | same treatment in the `user_hash` column |
 | `runesvaner.tag.<name>` | any other low-cardinality tag |
+
+Rules that are part of the contract, not implementation detail:
+
+- **The same keys are read on both sides.** A decorator's `tags` dictionary and a call's option bag go through one
+  reader, so `runesvaner.tag.ticket` yields a `ticket` tag wherever it appears. Expanding the prefix only in the bag
+  made the same configuration behave differently depending on which API a caller reached.
+- **Per-call values win** over decorator configuration, so one decorated client can serve several features.
+- **Unrecognized keys are treated differently on the two sides, on purpose.** A decorator tag is stored under the
+  name the operator wrote (it is their tag namespace). An unrecognized key in a per-call bag is **dropped**: those
+  bags carry model parameters (`temperature`, `max_output_tokens`, a provider's routing hints), and promoting any of
+  them to a tag would tie the tag namespace to whatever an SDK passes through and persist values nobody chose to
+  capture. Attribution from a call therefore travels through the reserved keys above.
+
+`Runesvaner.VectorData` accepts `provider`, `endpoint`, and `tags` on the decorator
+(`AsRunesvaner(...)`), which is the only attribution channel that path has: the shipped
+`VectorSearchOptions<TRecord>` exposes `Filter`, `VectorProperty`, `Skip`, `IncludeVectors`, and `ScoreThreshold`
+and carries no per-call attribute bag, so per-call attribution on a vector search is unreachable upstream rather
+than unimplemented here (issue #53).
 
 The recorder adds `app`, `environment`, and `endpoint` from `RunesvanerOptions` when the caller did not,
 defaulting `RunesvanerRequestInfo.Provider` the same way, so an integration that passes no attribution
