@@ -76,8 +76,11 @@ public sealed class InMemoryRunesvanerStore
 
             if (!string.IsNullOrEmpty(sessionId))
             {
+                // Shared with the filter and the storage implementations, so the key a session list shows
+                // selects the same rows here as it does against SQLite or JSONL - including the bucket for
+                // records captured without a session identifier.
                 records = records.Where(record =>
-                    string.Equals(record.SessionId, sessionId, StringComparison.Ordinal));
+                    RunesvanerQueryFilter.SessionMatches(record.SessionId, sessionId));
             }
 
             return new ValueTask<IReadOnlyList<RunesvanerRequestRecord>>(

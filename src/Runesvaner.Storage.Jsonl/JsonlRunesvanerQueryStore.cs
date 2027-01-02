@@ -64,7 +64,7 @@ public sealed class JsonlRunesvanerQueryStore
         if (!string.IsNullOrEmpty(sessionId))
         {
             records = records.Where(record =>
-                string.Equals(record.SessionId, sessionId, StringComparison.Ordinal));
+                RunesvanerQueryFilter.SessionMatches(record.SessionId, sessionId));
         }
 
         return new ValueTask<IReadOnlyList<RunesvanerRequestRecord>>(
