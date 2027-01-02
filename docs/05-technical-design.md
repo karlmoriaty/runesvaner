@@ -139,7 +139,7 @@ The core does not reference MEAI, which means integrating Semantic Kernel or oth
 | Enter middleware | `request.start` | trace_id, operation, provider, model, start_ts |
 | Establish connection | `segment` | connect, tls (from HttpClient diagnostic events, if available) |
 | Upload complete | `segment` | upload |
-| First byte | `event` | ttfb |
+| First byte | `event` | ttfb (**not produced**: the field exists on `RunesvanerStreamStats` and nothing writes it; a transport-level value needs a member on the evidence sink, tracked separately rather than guessed at from token timing**) |
 | First token | `event` | ttft (first non-empty delta) |
 | Each chunk | `stream.chunk` | timestamp, delta length (content not stored) |
 | Tool call | `segment` | tool name, duration, status (implemented: timed by `IRunesvanerOperationTrace.StartTool`, which wraps the tool body in application code - no transport can observe it; the chat adapter additionally records the names the model asked for) |

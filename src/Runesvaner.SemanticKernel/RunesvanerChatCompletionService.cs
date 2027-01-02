@@ -252,8 +252,10 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
 
             return response;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException exception)
         {
+            var status = RunesvanerCancellation.Classify(exception, cancellationToken);
+
             if (capture && prompt is not null)
             {
                 if (_content.Capture(prompt, string.Empty) is { } captured)
@@ -263,7 +265,7 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
             }
 
             request.Complete(new RunesvanerRequestResult(
-                RequestStatus.Cancelled,
+                status,
                 Microseconds(Stopwatch.GetElapsedTime(started)),
                 null));
             throw;
@@ -345,10 +347,18 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
 
                 update = enumerator.Current;
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException exception)
             {
+                // A stream that ends on a deadline is not one the application stopped, and the difference is the
+                // question being asked at 03:47.
+                var timedOut = RunesvanerCancellation.Classify(exception, cancellationToken)
+                    == RequestStatus.Timeout;
+
                 Finish(started, request, prompt, responseBuilder, usage, ttftUs, textTimestamps, chunkCount,
-                    finishReason, RequestStatus.Cancelled, cancelled: true, interrupted: false);
+                    finishReason,
+                    timedOut ? RequestStatus.Timeout : RequestStatus.Cancelled,
+                    cancelled: !timedOut,
+                    interrupted: false);
                 throw;
             }
             catch (Exception)

@@ -131,8 +131,10 @@ public sealed class RunesvanerChatClient : IChatClient
             request.Complete(new RunesvanerRequestResult(RequestStatus.Ok, Microseconds(elapsed), null, ResponseModel: response.ModelId));
             return response;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException exception)
         {
+            var status = RunesvanerCancellation.Classify(exception, cancellationToken);
+
             if (prompt is not null)
             {
                 if (_content.Capture(prompt, string.Empty) is { } captured)
@@ -142,7 +144,7 @@ public sealed class RunesvanerChatClient : IChatClient
             }
 
             request.Complete(new RunesvanerRequestResult(
-                RequestStatus.Cancelled,
+                status,
                 Microseconds(Stopwatch.GetElapsedTime(started)),
                 null));
             throw;
@@ -221,13 +223,17 @@ public sealed class RunesvanerChatClient : IChatClient
 
                 update = enumerator.Current;
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException exception)
             {
+                // A stream can stop because the caller cancelled it or because a deadline expired. Only the
+                // first is a cancel, and only the second is what a hang on the provider looks like from here.
+                var status = RunesvanerCancellation.Classify(exception, cancellationToken);
+
                 RecordUsage(request, usage, prompt, responseBuilder);
                 RecordCapture(request, prompt, responseBuilder);
                 RecordToolEvidence(request, options, toolCalls);
                 request.Complete(new RunesvanerRequestResult(
-                    RequestStatus.Cancelled,
+                    status,
                     Microseconds(Stopwatch.GetElapsedTime(started)),
                     ttftUs,
                     Stream: BuildStats(
@@ -236,7 +242,7 @@ public sealed class RunesvanerChatClient : IChatClient
                         chunkCount,
                         usage,
                         finishReason,
-                        cancelled: true,
+                        cancelled: status == RequestStatus.Cancelled,
                         interrupted: false)));
                 throw;
             }

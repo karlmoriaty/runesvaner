@@ -280,7 +280,12 @@ function Metric({ label, value }: { label: string; value: string }) {
 
 function Waterfall({ segments, totalUs }: { segments: Segment[]; totalUs: number }) {
   if (segments.length === 0) {
-    return <div className={styles.empty}>No latency segments captured.</div>;
+    return (
+      <div className={styles.empty}>
+        No latency segments captured. Wrap the HTTP handler (Runesvaner.Http) to record connect, upload, and
+        provider-queue time, or the gap between request and first byte stays invisible.
+      </div>
+    );
   }
 
   const scaleUs = Math.max(
@@ -288,6 +293,16 @@ function Waterfall({ segments, totalUs }: { segments: Segment[]; totalUs: number
     ...segments.map((segment) => segment.startOffsetUs + segment.durationUs),
     1
   );
+
+  // The arithmetic is done in the recorder and arrives as rows; what the interface owes the reader is the
+  // reconciliation itself, because a waterfall whose bars do not add up to the measured total reads as a
+  // rendering bug (docs/06 §5.4: show unaccounted time explicitly rather than leaving it to the reader).
+  const sumKind = (kind: string) =>
+    segments.reduce((total, segment) => (segment.kind === kind ? total + segment.durationUs : total), 0);
+  const unaccountedUs = sumKind('Unaccounted');
+  const overlapUs = sumKind('Overlap');
+  const measuredUs = segments.reduce((total, segment) =>
+    segment.kind === 'Unaccounted' || segment.kind === 'Overlap' ? total : total + segment.durationUs, 0);
 
   return (
     <div className={styles.waterfall}>
@@ -315,6 +330,12 @@ function Waterfall({ segments, totalUs }: { segments: Segment[]; totalUs: number
           </div>
         );
       })}
+      <div className={`${styles.waterfallSummary} ${styles.mono}`}>
+        {formatDuration(measuredUs)} measured
+        {overlapUs > 0 ? ` · ${formatDuration(overlapUs)} overlapped (parallel, counted once in the total)` : ''}
+        {unaccountedUs > 0 ? ` · ${formatDuration(unaccountedUs)} unaccounted` : ' · fully accounted'}
+        {` · total ${formatDuration(totalUs)}`}
+      </div>
     </div>
   );
 }

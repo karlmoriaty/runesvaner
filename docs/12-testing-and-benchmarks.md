@@ -305,7 +305,7 @@ See `08-native-aot-strategy.md`. Additional:
 | First chunk empty | TTFT not counted; wait for the first non-empty chunk |
 | Exception mid-stream | Keep what was received, rethrow unchanged |
 | User cancellation | `cancelled=true`, no throw |
-| Timeout | `timeout`, keep partial data |
+| Timeout | `timeout`, keep partial data (implemented: `TimeoutStatusTests` drives a real `HttpClient` deadline against a non-responding loopback server, and `CancellationClassificationTests` covers the matrix; a fake that throws whatever the test wants would not have detected the shape the framework actually produces) |
 | Slow consumer | No read-ahead, no blocking |
 | Early dispose | Flush, record |
 | Multiple enumeration | Consistent with inner behavior (usually allowed only once) |
