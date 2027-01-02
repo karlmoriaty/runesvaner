@@ -129,6 +129,20 @@ Rules (implemented: `RunesvanerHeaderPolicy`, `RunesvanerHttpHandler`):
 - Error messages record only hashes or types; sensitive content in the original exception message (which may contain the request body) is not recorded.
 - Debug logging is off by default; a warning is displayed when enabled.
 
+### 3.5 Retention and Data Minimisation
+
+Retention is a privacy control, not just a disk-space one: a capture holds prompts, identifiers, and cost data,
+and an unbounded store quietly accumulates it. `RetentionDays` and `MaxStorageBytes` (§9.4 of the technical design)
+therefore apply in every storage mode, including Memory mode and the in-memory store used by tests and samples -
+both of which used to accept the settings and ignore them.
+
+A capture is never emptied by its size budget even when the configured number is smaller than one record, and the
+file holding the most recently written record is protected alongside the active session file. An operator who wants
+data gone on request uses the delete path (`runesvaner clean`, or `PruneAsync` with a retention window) rather than
+a size threshold, and should read a budget as an upper bound on **stored content**: pages, indexes, and the SQLite
+file's high-water mark make the on-disk size larger than the number configured, so quoting disk usage from
+`MaxStorageBytes` overstates the control's effect.
+
 ---
 
 ## 4. Local Studio Security

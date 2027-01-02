@@ -370,7 +370,9 @@ Writing:
 - Append mode, UTF-8, no BOM.
 - One complete JSON per line; flush after write (configurable).
 - On read, ignore the last incomplete line.
-- File rolling: single file ≤ 64 MB or 100k events.
+- File rolling: designed for a single file ≤ 64 MB or 100k events. What is implemented instead is rotation under
+  `MaxStorageBytes`, splitting a day into numbered parts so retention can delete whole files (§9.4); the 64 MB and
+  100k triggers remain unimplemented.
 
 ### 9.2 SQLite (default for libraries/in-app)
 
@@ -416,6 +418,40 @@ they arrive instead of materializing the capture.
 - CLI: `runesvaner run` uses JSONL by default; `--storage sqlite` explicitly selects SQLite.
 - Fallback: if SQLite initialization fails under any host, write JSONL and record `storage.fallback=jsonl`.
 - Crash recovery: SQLite uses WAL; JSONL ignores the last incomplete line on read.
+
+### 9.4 Retention (FR-042, AC-051)
+
+`RetentionDays` and `MaxStorageBytes` apply in every storage mode, at three moments: when a store opens an
+existing capture, periodically while it is written (every 64 writes), and on an explicit `PruneAsync`.
+
+| Backend | What the budget measures | Enforced as | Notes |
+| --- | --- | --- | --- |
+| SQLite | bytes of stored `payload` plus a per-row allowance | oldest rows deleted until content fits | `auto_vacuum = INCREMENTAL` is selected before WAL mode is entered, since SQLite pins the mode at that point and refuses the change afterwards without a rewrite |
+| JSONL | bytes of the day files | whole files deleted oldest-first; a day is split into `20261127.2.jsonl` and onward once the active file passes a quarter of the budget | parts are numbered forward and never reused; ordering comes from the parsed day and part, not from the file name as text |
+| Memory / in-memory | approximate record bytes | oldest records dropped on write | bounds the live set only; nothing of it is on disk |
+
+Guarantees and limits, both of which came out of measuring the previous implementation rather than reasoning
+about it:
+
+- **AC-051 holds.** The active session file is never deleted, and neither is the file that holds the most recently
+  written record, so a capture cannot be emptied by its size budget however small the number is.
+- **Convergence.** Retention stops once the measured content fits the budget, so a second pass deletes nothing.
+  The implementation this replaces measured the SQLite file's length instead: because SQLite reports freed space by
+  leaving pages allocated, a capture that had already been trimmed still looked oversized and lost another tenth of
+  itself on every sixty-fourth write - 200 records falling through 153, 138, 125, 113, 102, 92 against a 64 KB
+  budget while the file sat unmoved at 824 KB.
+- **Budget is content, not `ls -l`.** Pages, indexes and a file's high-water mark are larger than the payload they
+  carry, so a capture within its budget can still occupy more disk than the configured number. In the measurement
+  above, 23 retained records hold about 60 KB of content in a 152 KB file - and a full `VACUUM` cannot make that
+  file any smaller, so the difference is the schema's real footprint rather than space retention failed to reclaim.
+- **Old captures convert once.** A database written before incremental vacuum was selected reports mode 0, where
+  deletion frees nothing for the operating system. The conversion needs a full rewrite, so it runs the first time
+  that backend's budget is exceeded, not on every open.
+- **Unsplit days no longer escape the limit.** A single busy day used to be one file that AC-051 protected, so the
+  size budget simply stopped applying to it; rotating a day into parts gives size retention whole files to remove,
+  which leaves the ceiling bounded by the budget plus one part instead of by however much a day happened to record.
+- **Modes without a store keep their own fate.** `None` records nothing, and `External` hands retention to the
+  delegated store, which is not this library's to enforce.
 
 ---
 
