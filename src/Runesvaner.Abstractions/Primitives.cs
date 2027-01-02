@@ -174,4 +174,5 @@ public readonly record struct RunesvanerRequestResult(
     long? TtftUs,
     int Attempt = 1,
     string? ResponseModel = null,
-    RunesvanerStreamStats? Stream = null);
+    RunesvanerStreamStats? Stream = null,
+    RunesvanerRateLimit? RateLimit = null);

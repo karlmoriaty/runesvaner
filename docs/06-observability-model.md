@@ -270,6 +270,7 @@ Meter: `Runesvaner.AI`
 | `runesvaner.ai.cache.hits` | Counter | `{hit}` | operation, provider, model, status (implemented: one per record whose cached input tokens were greater than zero, so the rate is comparable with `runesvaner.ai.requests`) |
 | `runesvaner.ai.vector.search.duration` | Histogram | `s` | operation, provider, model, status (implemented: recorded from each `vector_search` segment; the collection name stays a span attribute because it is high cardinality) |
 | `runesvaner.ai.tool.duration` | Histogram | `s` | operation, provider, model, status (implemented: recorded from each `tool` segment, which an agent step now produces through `IRunesvanerOperationTrace.StartTool`; names are recorded as tags on the step, never as a label, because tool names are arbitrary application strings - see §9.2) |
+| `runesvaner.ai.ratelimit.remaining_fraction` | Histogram | `{fraction}` | operation, provider, model, status (implemented: one point per request whose response paired a limit with its remaining allowance for the same tier. The tier name stays a span attribute - providers add tiers without notice, and each one would be a new time series) |
 | `runesvaner.collector.queue.length` | ObservableGauge | `{item}` | — (implemented: created only when a `RunesvanerSelfMonitor` is attached, so an unwired pipeline publishes nothing) |
 | `runesvaner.collector.dropped` | Counter | `{event}` | reason |
 | `runesvaner.collector.write.duration` | Histogram | `s` | store (implemented; renamed from the planned `flush.duration`, because what is measured is the latency of one record reaching a store — flushing is a no-op for the JSONL and SQLite stores and a bounded drain for the background writer, so the old name promised a quantity that does not exist) |
@@ -320,6 +321,32 @@ Ambient `OTEL_*` variables still apply: a host that sets `OTEL_TRACES_SAMPLER=al
 Runesvaner spans before they reach the exporter. Respect for that setting is deliberate, so an
 operator can turn collection off globally; callers that must emit regardless should pass their own
 `ActivitySource` to the exporter constructor. End-to-end tests pin the sampler for this reason.
+### 9.4 Rate-limit evidence (implemented)
+
+A quota reading is stored on the record as `RateLimit`, alongside the call it describes:
+
+| Member | Meaning |
+| --- | --- |
+| `Fields` | Every recognized quota header, under the name the provider sent, with a parsed number, interval, or the text as written |
+| `RetryAfter` | The `Retry-After` directive, in seconds or resolved from an HTTP-date |
+| `Throttled` | Some reported allowance had reached zero |
+| `TryRemainingFraction` | The ratio for the first tier whose limit and remaining values were both present |
+
+Rules worth stating because the alternatives are worse:
+
+- Fields are **not** folded into one limit/remaining pair. OpenAI separates request and token quota, Anthropic
+  separates input and output tokens, and a single number would describe no window the provider actually imposed.
+  The ratio in §9's histogram is therefore computed per tier and labels the tier only on the span.
+- Text values are kept rather than dropped. Anthropic's claim fields (`anthropic-ratelimit-unified`,
+  `...-representative-claim`) are not numbers, and they are the only part of the response that explains a
+  rejection.
+- Absolute deadlines are stored as the distance from the response plus the original string, because a dashboard
+  compares intervals while a reader needs to check what the provider actually said.
+- `Throttled` means "an allowance reached zero", never "this request failed": a zero remaining value with a 200 is
+  the call before the rejection, which is the case an operator most wants to see ahead of it.
+- Parsed numbers are stored by default; untouched header strings require the §3.3 allowlist. That split is what
+  lets the evidence be on while §6.2 of the privacy document keeps originals out.
+
 
 ## 10. Mapping to OTel GenAI
 

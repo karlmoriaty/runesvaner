@@ -196,6 +196,7 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
         private readonly List<RunesvanerSegment> _segments = new(16);
         private RunesvanerUsage? _usage;
         private RunesvanerContentCapture? _content;
+        private RunesvanerRateLimit? _rateLimit;
         private Dictionary<string, string>? _evidenceTags;
         private readonly List<(int Status, TimeSpan? RetryAfter, bool MayBeBilled)> _retries = [];
         private bool _completed;
@@ -319,6 +320,27 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
         }
 
         /// <summary>
+        /// Stores the quota evidence a response carried.
+        /// </summary>
+        /// <param name="rateLimit">Parsed rate-limit fields from that response.</param>
+        /// <remarks>
+        /// The last observation wins. After a retry the caller's standing is what the final response said, and
+        /// keeping the rejected one would report an allowance the provider had already replaced.
+        /// </remarks>
+        public void RecordRateLimit(RunesvanerRateLimit rateLimit)
+        {
+            ArgumentNullException.ThrowIfNull(rateLimit);
+
+            lock (_segmentGate)
+            {
+                if (!_completed)
+                {
+                    _rateLimit = rateLimit;
+                }
+            }
+        }
+
+        /// <summary>
         /// Returns the salted, truncated hash of a tenant or user identifier, or null when the call carried
         /// none. docs/09-security-privacy.md §3.2 requires this representation so a capture file cannot
         /// identify a customer on its own; the raw value stays in the caller's memory only.
@@ -350,6 +372,7 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
             RunesvanerUsage? usage;
             RunesvanerContentCapture? content;
             RunesvanerSegment[] segments;
+            RunesvanerRateLimit? observed;
 
             lock (_segmentGate)
             {
@@ -362,7 +385,13 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
                 usage = _usage;
                 content = _content;
                 segments = _segments.ToArray();
+                observed = _rateLimit;
             }
+
+            // A quota header describes the response it arrived with. When a retry produced a second response, the
+            // later one is the state the caller is actually in, so the transport's observation replaces what the
+            // scope itself reported rather than the other way round.
+            var rateLimit = observed ?? result.RateLimit;
 
             var tags = CompleteTags(usage);
 
@@ -413,7 +442,8 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
                 IdentityHash(RunesvanerAttributionKeys.Tenant),
                 IdentityHash(RunesvanerAttributionKeys.UserId),
                 _trace,
-                _info.ParentRequestId ?? RunesvanerRequestContext.ActiveParentRequestId);
+                _info.ParentRequestId ?? RunesvanerRequestContext.ActiveParentRequestId,
+                rateLimit);
 
             try
             {

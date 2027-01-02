@@ -79,6 +79,22 @@ public interface IRunesvanerEvidenceSink
         long failedAtOffsetUs,
         bool mayBeBilled);
 
+    /// <summary>
+    /// Records the quota evidence a provider returned with this response.
+    /// </summary>
+    /// <param name="rateLimit">
+    /// The parsed fields. Implementations that store what they are given should keep this out of metric
+    /// dimensions: a per-tier quota reading belongs on the record and the span, next to the identity of the call
+    /// that received it.
+    /// </param>
+    /// <remarks>
+    /// Default-implemented as a no-op, so a third-party evidence sink written before this member existed keeps
+    /// compiling and simply does not collect quota evidence.
+    /// </remarks>
+    void RecordRateLimit(RunesvanerRateLimit rateLimit)
+    {
+    }
+
     /// <summary>Records a low-cardinality tag learned from the transport or the provider response.</summary>
     /// <param name="key">Tag name.</param>
     /// <param name="value">Tag value.</param>

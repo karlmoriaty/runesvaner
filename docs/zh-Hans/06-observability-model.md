@@ -245,6 +245,7 @@ Meter：`Runesvaner.AI`
 | `runesvaner.ai.cache.hits` | Counter | `{hit}` | operation, provider, model, status（已实现：缓存输入 token 大于 0 的记录计一次，使比率可与 `runesvaner.ai.requests` 相比） |
 | `runesvaner.ai.vector.search.duration` | Histogram | `s` | operation, provider, model, status（已实现：由 `vector_search` 分段记录；集合名基数高，只作为 Span 属性） |
 | `runesvaner.ai.tool.duration` | Histogram | `s` | operation, provider, model, status（已实现：由 `tool` 分段记录；在适配器提供有界工具名之前不输出 `tool.name`，见待办） |
+| `runesvaner.ai.ratelimit.remaining_fraction` | Histogram | `{fraction}` | operation、provider、model、status（已实现：当响应里同一层的限额与剩余量都存在时记一个点。层名只作为 span 属性——provider 会随时增加分层，每多一层就多一条时间序列） |
 | `runesvaner.collector.queue.length` | ObservableGauge | `{item}` | —（已实现：仅在接入 `RunesvanerSelfMonitor` 时创建，未接线的管线不会上报） |
 | `runesvaner.collector.dropped` | Counter | `{event}` | reason |
 | `runesvaner.collector.write.duration` | Histogram | `s` | store（已实现；由原计划的 `flush.duration` 改名——实际度量的是单条记录写入存储的耗时，而 JSONL 与 SQLite 的 flush 是空操作、后台写入器只是有限排空，旧名承诺了一个并不存在的量） |
@@ -273,6 +274,25 @@ TTFT：`[0.01, 0.025, 0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 3.2, 6.4, 12.8]`。
 允许：`provider`、`model`、`operation`、`status`、`error.type`、`token.type`、`tool.name`（若基数可控）。
 
 ---
+### 9.4 限流证据（已实现）
+
+一条响应的配额读数以 `RateLimit` 存进记录，与它所属的调用放在一起：
+
+| 成员 | 含义 |
+| --- | --- |
+| `Fields` | 所有可识别的配额 header，保留 provider 原始名称（小写），并解析出数值、时长或原文 |
+| `RetryAfter` | `Retry-After` 指令，秒数或 HTTP-date 解析结果 |
+| `Throttled` | 某一项剩余配额已经归零 |
+| `TryRemainingFraction` | 第一个同时给出限额与剩余量的层，其剩余额度占比 |
+
+几条规则值得写下来，因为相反的取舍会更糟：
+
+- 各字段**不会**被折叠成单一 limit/remaining。OpenAI 区分请求配额与 token 配额，Anthropic 区分输入与输出token；合成一个数字就不再描述任何 provider 真正施加的窗口。因此 §9 的直方图按层计算比值，而层名只进 span。
+- 非数值的值继续保留。Anthropic 的 claim 字段（`anthropic-ratelimit-unified` 等）不是数字，却是响应里唯一解释“为什么被拒”的部分。
+- 绝对时刻同时存为“距当下的间隔”和原始字符串：看板要比较的是间隔，而读者需要核对 provider 到底写了什么。
+- `Throttled` 只表示“某项配额归零”，不等于“本次请求失败”：剩余为 0 却返回 200，正是被拒之前的那一次调用，也是运维人员最想提前看到的情况。
+- 解析后的数字默认存储；未改动的 header 原文仍需 §3.3 白名单。这个切分让「证据常开」与「原文不外泄」可以同时成立。
+
 
 ## 10. 与 OTel GenAI 的映射
 

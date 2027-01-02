@@ -30,7 +30,8 @@ public sealed record RunesvanerRequestRecord(
     string? TenantHash = null,
     string? UserHash = null,
     RunesvanerTraceContext Trace = default,
-    string? ParentRequestId = null);
+    string? ParentRequestId = null,
+    RunesvanerRateLimit? RateLimit = null);
 
 /// <summary>
 /// W3C trace correlation for one request, so a captured call can be joined with the spans of the service and

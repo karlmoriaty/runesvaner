@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using Runesvaner;
@@ -307,6 +308,67 @@ public sealed class OpenTelemetryExporterTests
         // blank string as a link to a step that does not exist.
         Assert.NotNull(captured);
         Assert.DoesNotContain(captured!.TagObjects, tag => tag.Key == "runesvaner.parent_request_id");
+    }
+
+    [Fact]
+    public async Task Export_RateLimitEvidencePublishesAttributesAndFraction()
+    {
+        var sourceName = $"Runesvaner.Test.{Guid.NewGuid():N}";
+        Activity? captured = null;
+        var measurements = new List<(string Instrument, double Value, KeyValuePair<string, object?>[] Tags)>();
+
+        using var activityListener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == sourceName,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = activity => captured = activity,
+        };
+        ActivitySource.AddActivityListener(activityListener);
+
+        using var meterListener = new MeterListener();
+        meterListener.InstrumentPublished = (instrument, listener) =>
+        {
+            if (instrument.Meter.Name == sourceName
+                && instrument.Name == "runesvaner.ai.ratelimit.remaining_fraction")
+            {
+                listener.EnableMeasurementEvents(instrument);
+            }
+        };
+        meterListener.SetMeasurementEventCallback<double>((instrument, value, tags, _) =>
+            measurements.Add((instrument.Name, value, tags.ToArray())));
+        meterListener.Start();
+
+        await using var exporter = new RunesvanerOpenTelemetryExporter(
+            new ActivitySource(sourceName),
+            new Meter(sourceName));
+
+        var record = Record("Ok", null, null) with
+        {
+            RateLimit = RunesvanerRateLimit.FromHeaders(
+            [
+                new("x-ratelimit-limit-requests", "500"),
+                new("x-ratelimit-remaining-requests", "307"),
+                new("retry-after", "3"),
+            ]),
+        };
+
+        Assert.NotNull(record.RateLimit);
+        exporter.Export(record);
+
+        Assert.NotNull(captured);
+
+        // The provider asked for three seconds, and the tier that ran down is named on the span. A dashboard
+        // reads "throttled on output tokens in 40s" only if both survive the export.
+        Assert.Equal(3d, Convert.ToDouble(captured!.GetTagItem("runesvaner.rate_limit.retry_after_s"), CultureInfo.InvariantCulture));
+        Assert.Equal(false, captured.GetTagItem("runesvaner.rate_limit.throttled"));
+        Assert.Equal("x-ratelimit-remaining-requests", captured.GetTagItem("runesvaner.rate_limit.tier"));
+        Assert.Equal(307L, captured.GetTagItem("runesvaner.rate_limit.x-ratelimit-remaining-requests"));
+        Assert.NotNull(captured.GetTagItem("runesvaner.rate_limit.x-ratelimit-limit-requests"));
+
+        var point = Assert.Single(measurements);
+        Assert.Equal("runesvaner.ai.ratelimit.remaining_fraction", point.Instrument);
+        Assert.Equal(307d / 500d, point.Value, 6);
+        Assert.DoesNotContain(point.Tags, tag => string.Equals(tag.Key, "runesvaner.rate_limit.tier", StringComparison.Ordinal));
     }
 
     private static RunesvanerRequestRecord Record(string status, RunesvanerSegment[]? segments, long? cached) => new(
