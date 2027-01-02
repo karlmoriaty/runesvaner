@@ -295,3 +295,9 @@ This is a personal open-source project, not affiliated with any organization. It
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+---
+
+<p align="center">
+  <sub>Copyright © 2026 <a href="https://github.com/karlmoriaty">karlmoriaty</a> · Licensed under the Apache License 2.0.</sub>
+</p>
