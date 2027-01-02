@@ -9,12 +9,21 @@ public static class RunesvanerEmbeddingGeneratorBuilderExtensions
     public static EmbeddingGeneratorBuilder<string, Embedding<float>> UseRunesvaner(
         this EmbeddingGeneratorBuilder<string, Embedding<float>> builder,
         IRunesvanerRecorder recorder,
-        string? provider = null)
+        string? provider = null,
+        string? endpoint = null,
+        IReadOnlyDictionary<string, string>? tags = null,
+        IRunesvanerTokenEstimator? estimator = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(recorder);
 
-        builder.Use(inner => new RunesvanerEmbeddingGenerator(inner, recorder, provider));
+        builder.Use(inner => new RunesvanerEmbeddingGenerator(
+            inner,
+            recorder,
+            provider,
+            endpoint,
+            tags,
+            estimator));
         return builder;
     }
 
@@ -30,10 +39,14 @@ public static class RunesvanerEmbeddingGeneratorBuilderExtensions
                 ?? throw new InvalidOperationException(
                     "IRunesvanerRecorder is not registered. Call AddRunesvaner() before building the embedding generator.");
 
-            var provider =
-                (services.GetService(typeof(RunesvanerOptions)) as RunesvanerOptions)?.Provider;
+            var options = services.GetService(typeof(RunesvanerOptions)) as RunesvanerOptions;
 
-            return new RunesvanerEmbeddingGenerator(inner, recorder, provider);
+            return new RunesvanerEmbeddingGenerator(
+                inner,
+                recorder,
+                options?.Provider,
+                options?.Endpoint,
+                estimator: options?.TokenEstimator);
         });
 
         return builder;

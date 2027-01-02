@@ -11,16 +11,31 @@ public sealed class RunesvanerEmbeddingGenerator
     private readonly IEmbeddingGenerator<string, Embedding<float>> _inner;
     private readonly IRunesvanerRecorder _recorder;
     private readonly string? _provider;
+    private readonly string? _endpoint;
+    private readonly IReadOnlyDictionary<string, string>? _tags;
+    private readonly IRunesvanerTokenEstimator? _estimator;
 
     /// <summary>Creates a recording decorator around an inner embedding generator.</summary>
+    /// <param name="inner">The generator to call.</param>
+    /// <param name="recorder">The recorder that opens each request scope.</param>
+    /// <param name="provider">Provider used for price lookup.</param>
+    /// <param name="endpoint">Endpoint recorded with each call, stripped of its query.</param>
+    /// <param name="tags">Tags attached to every recorded call.</param>
+    /// <param name="estimator">Estimates the input token count when the provider omits usage.</param>
     public RunesvanerEmbeddingGenerator(
         IEmbeddingGenerator<string, Embedding<float>> inner,
         IRunesvanerRecorder recorder,
-        string? provider = null)
+        string? provider = null,
+        string? endpoint = null,
+        IReadOnlyDictionary<string, string>? tags = null,
+        IRunesvanerTokenEstimator? estimator = null)
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         _recorder = recorder ?? throw new ArgumentNullException(nameof(recorder));
         _provider = provider;
+        _endpoint = endpoint;
+        _tags = tags;
+        _estimator = estimator;
     }
 
     /// <summary>Generates embeddings and records batch metadata and usage.</summary>
@@ -29,7 +44,9 @@ public sealed class RunesvanerEmbeddingGenerator
         EmbeddingGenerationOptions? options = null,
         CancellationToken cancellationToken = default)
     {
-        if (!_recorder.IsEnabled)
+        // A RAG scope already owns the ambient request; recording the embedding as well would double
+        // the ledger for one logical call.
+        if (!_recorder.IsEnabled || RunesvanerRequestContext.IsActive)
         {
             return await _inner.GenerateAsync(values, options, cancellationToken).ConfigureAwait(false);
         }
@@ -40,12 +57,43 @@ public sealed class RunesvanerEmbeddingGenerator
             ["embedding.count"] = inputs.Count.ToString(CultureInfo.InvariantCulture)
         };
 
+        if (_tags is not null)
+        {
+            foreach (var tag in _tags)
+            {
+                tags[tag.Key] = tag.Value;
+            }
+        }
+
+        var attribution = RunesvanerAttribution.Resolve(
+            _provider,
+            _endpoint,
+            tags,
+            options?.AdditionalProperties);
+
+        if (attribution.Tags is { } resolved)
+        {
+            tags.Clear();
+            foreach (var tag in resolved)
+            {
+                tags[tag.Key] = tag.Value;
+            }
+        }
+
+        // Embeddings are billed for the input, so the text has to be measured locally when the
+        // provider does not report usage. It is measured here and never stored.
+        var inputText = _estimator is null ? null : string.Join("\n", inputs);
+
         using var request = _recorder.StartRequest(new RunesvanerRequestInfo(
             RunesvanerOperation.Embeddings,
-            _provider,
+            attribution.Provider,
             options?.ModelId,
-            null,
+            attribution.Endpoint,
             tags));
+
+        // Without the ambient context the HTTP handler cannot attribute connect and upload segments,
+        // which is why an embedding call used to show a total duration and nothing else.
+        using var context = RunesvanerRequestContext.Begin(request);
 
         var started = Stopwatch.GetTimestamp();
 
@@ -56,14 +104,19 @@ public sealed class RunesvanerEmbeddingGenerator
                 .ConfigureAwait(false);
             var elapsed = Microseconds(Stopwatch.GetElapsedTime(started));
 
-            if (embeddings.Usage is { } usage)
+            var reported = embeddings.Usage;
+            RunesvanerUsage? usage = reported is null
+                ? null
+                : new RunesvanerUsage(
+                    reported.InputTokenCount,
+                    reported.OutputTokenCount,
+                    reported.CachedInputTokenCount,
+                    reported.ReasoningTokenCount,
+                    UsageSource.Provider);
+
+            if (RunesvanerUsageEstimator.Fill(usage, inputText, null, _estimator) is { } measured)
             {
-                request.RecordUsage(new RunesvanerUsage(
-                    usage.InputTokenCount,
-                    usage.OutputTokenCount,
-                    usage.CachedInputTokenCount,
-                    usage.ReasoningTokenCount,
-                    UsageSource.Provider));
+                request.RecordUsage(measured);
             }
 
             if (embeddings.Count > 0)

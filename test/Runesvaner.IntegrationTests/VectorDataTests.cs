@@ -37,6 +37,7 @@ public sealed class VectorDataTests
         Assert.Equal("VectorSearch", record.Operation);
         Assert.Equal("docs", record.Tags?["vector.collection"]);
         Assert.Equal("2", record.Tags?["vector.top_k"]);
+        Assert.Equal("2", record.Tags?["vector.hits"]);
         Assert.Contains(record.Segments, segment => segment.Kind == SegmentKind.VectorSearch);
         Assert.Equal("Ok", record.Status);
     }

@@ -28,6 +28,21 @@ public sealed class RunesvanerOptions
     /// <summary>Gets or sets the default provider used for price lookup.</summary>
     public string Provider { get; set; } = "";
 
+    /// <summary>Gets or sets the default endpoint recorded with every request.</summary>
+    /// <remarks>
+    /// The query and fragment are discarded before storage; see
+    /// <see cref="RunesvanerAttribution.NormalizeEndpoint"/>.
+    /// </remarks>
+    public string? Endpoint { get; set; }
+
+    /// <summary>Gets or sets the estimator used for token counts the provider did not report.</summary>
+    /// <remarks>
+    /// Null keeps estimated usage off, so cost stays <c>Unknown</c> for providers that omit usage.
+    /// Set <see cref="RunesvanerCharacterTokenEstimator.Shared"/> to price those requests from the
+    /// text length and mark the record <c>estimated</c> or <c>mixed</c>.
+    /// </remarks>
+    public IRunesvanerTokenEstimator? TokenEstimator { get; set; }
+
     /// <summary>Gets or sets a fixed session identifier for all requests.</summary>
     public string? SessionId { get; set; }
 

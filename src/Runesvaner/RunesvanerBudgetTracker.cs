@@ -16,6 +16,15 @@ public sealed class RunesvanerBudgetOptions
     public Action<RunesvanerBudgetAlert>? AlertCallback { get; set; }
 }
 
+internal static class RunesvanerBudgetOptionsExtensions
+{
+    /// <summary>Returns whether any threshold or callback is configured.</summary>
+    internal static bool NeedsTracking(this RunesvanerBudgetOptions options)
+        => options.RequestLimitUsd is not null ||
+            options.SessionLimitUsd is not null ||
+            options.FeatureLimitUsd is not null;
+}
+
 /// <summary>Budget overrun alert raised once per scope and key.</summary>
 public sealed record RunesvanerBudgetAlert(
     string Scope,
