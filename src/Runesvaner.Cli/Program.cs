@@ -9,7 +9,7 @@ var command = args.Length > 0 ? args[0] : "report";
 
 return command switch
 {
-    "report" => WithPath(args, "report", Report),
+    "report" => WithPath(args, "report", path => Report(path, args.Contains("--tree"))),
     "doctor" => WithPath(args, "doctor", Doctor),
     "costs" => WithPath(args, "costs", Costs),
     "pricing" => Pricing(args),
@@ -67,7 +67,7 @@ static bool TryResolvedPath(string[] args, string command, out string dataPath)
     }
 }
 
-static int Report(string path)
+static int Report(string path, bool tree)
 {
     var records = RunesvanerCaptureSources.ReadAll(path).ToArray();
     if (records.Length == 0)
@@ -82,19 +82,20 @@ static int Report(string path)
     Console.WriteLine();
     Console.WriteLine("Started (UTC)        Operation  Model           Duration     TTFT  Cost             Status");
 
-    foreach (var record in records.OrderBy(record => record.StartedAtUtc))
+    if (tree)
     {
-        var duration = (record.DurationUs / 1000.0).ToString("F1", CultureInfo.InvariantCulture);
-        var ttft = record.TtftUs is null
-            ? "-"
-            : $"{(record.TtftUs.Value / 1000.0).ToString("F1", CultureInfo.InvariantCulture)} ms";
+        var knownIds = records.Select(record => record.RequestId).ToHashSet(StringComparer.Ordinal);
 
-        Console.WriteLine(
-            $"{record.StartedAtUtc:yyyy-MM-dd HH:mm:ss}  {record.Operation,-9}  {record.RequestModel ?? record.ResponseModel ?? "-",-14}  {duration,8} ms  {ttft,10}  {FormatCost(record.Cost),-16}  {record.Status}");
-
-        if (record.Stream is { } stream)
+        foreach (var root in RunesvanerRequestTrees.Build(records))
         {
-            Console.WriteLine(FormatStream(stream));
+            PrintTreeNode(root, 0, knownIds);
+        }
+    }
+    else
+    {
+        foreach (var record in records.OrderBy(record => record.StartedAtUtc).ThenBy(record => record.RequestId, StringComparer.Ordinal))
+        {
+            PrintRecordLine(record, string.Empty, string.Empty);
         }
     }
 
@@ -103,6 +104,34 @@ static int Report(string path)
     Console.WriteLine();
     Console.WriteLine($"Total: {totalUs / 1000.0:F1} ms; Average: {averageUs / 1000.0:F1} ms");
     return 0;
+}
+
+static void PrintTreeNode(RunesvanerRequestTreeNode node, int depth, HashSet<string> knownIds)
+{
+    var orphan = node.Record.ParentRequestId is { Length: > 0 } parentId && !knownIds.Contains(parentId);
+    var prefix = depth == 0 ? string.Empty : new string(' ', depth * 2) + "- ";
+    PrintRecordLine(node.Record, prefix, orphan ? " (parent not in capture)" : string.Empty);
+
+    foreach (var child in node.Children)
+    {
+        PrintTreeNode(child, depth + 1, knownIds);
+    }
+}
+
+static void PrintRecordLine(RunesvanerRequestRecord record, string prefix, string suffix)
+{
+    var duration = (record.DurationUs / 1000.0).ToString("F1", CultureInfo.InvariantCulture);
+    var ttft = record.TtftUs is null
+        ? "-"
+        : $"{(record.TtftUs.Value / 1000.0).ToString("F1", CultureInfo.InvariantCulture)} ms";
+
+    Console.WriteLine(
+        $"{prefix}{record.StartedAtUtc:yyyy-MM-dd HH:mm:ss}  {record.Operation,-9}  {record.RequestModel ?? record.ResponseModel ?? "-",-14}  {duration,8} ms  {ttft,10}  {FormatCost(record.Cost),-16}  {record.Status}{suffix}");
+
+    if (record.Stream is { } stream)
+    {
+        Console.WriteLine(prefix + FormatStream(stream));
+    }
 }
 
 static string FormatCost(CostBreakdown? cost)
@@ -519,7 +548,7 @@ static int Help()
     Console.WriteLine("runesvaner <command> [options]");
     Console.WriteLine();
     Console.WriteLine("Commands:");
-    Console.WriteLine("  report   Print a summary of captured requests (default).");
+    Console.WriteLine("  report   Print a summary of captured requests (default). --tree nests child requests under their parent.");
     Console.WriteLine("  doctor   Check the local data directory and record count.");
     Console.WriteLine("  costs    Aggregate captured cost by provider and model.");
     Console.WriteLine("  pricing  Validate a price table. Usage: pricing validate [--path <file> | --builtin].");

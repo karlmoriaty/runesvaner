@@ -141,8 +141,10 @@ jobs:
             exit 1
           fi
 
+          version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props | head -n 1)
+
           for id in Runesvaner.Abstractions Runesvaner.Extensions.DependencyInjection Runesvaner.Http Runesvaner.Exporters.OpenTelemetry Runesvaner.MicrosoftExtensionsAI Runesvaner.SemanticKernel Runesvaner.VectorData Runesvaner.Storage.Jsonl Runesvaner.Storage.Sqlite Runesvaner; do
-            test -f "artifacts/packages/$id.0.3.0-alpha.1.nupkg" || { echo "Missing package $id" >&2; exit 1; }
+            test -f "artifacts/packages/$id.$version.nupkg" || { echo "Missing package $id ($version)" >&2; exit 1; }
           done
 
       - name: Verify package readme
@@ -193,8 +195,27 @@ jobs:
           cache: npm
           cache-dependency-path: docs-site/package-lock.json
 
+      - name: Check generated status blocks
+        run: node scripts/generate-status.mjs --check
+
       - name: Install site dependencies
         run: npm ci --prefix docs-site
 
       - name: Build site
         run: npm run build --prefix docs-site
+
+  api-baseline:
+    name: api-baseline (ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Check public API baseline
+        run: dotnet run --project tools/Runesvaner.PublicApiBaseline/Runesvaner.PublicApiBaseline.csproj -c Release -- --check api

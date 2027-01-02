@@ -58,6 +58,7 @@ public sealed class SqliteRunesvanerStore
     private readonly int _retentionDays;
     private readonly long _maxStorageBytes;
     private readonly IRunesvanerReadObserver? _readObserver;
+    private readonly TimeProvider _timeProvider = TimeProvider.System;
 
     /// <summary>
     /// The columns filters are pushed into, which a capture written by an older version may not have. They are
@@ -223,12 +224,18 @@ public sealed class SqliteRunesvanerStore
     /// attachment, so the read path treats its own database file as untrusted
     /// (docs/09-security-privacy.md §5).
     /// </param>
+    /// <param name="timeProvider">
+    /// Clock used for retention cutoffs. Defaults to <see cref="TimeProvider.System"/>; pass a fixed clock in
+    /// tests so pruning does not depend on the wall clock (the JSONL store already accepts one).
+    /// </param>
     public SqliteRunesvanerStore(
         string databasePath,
         RunesvanerOptions? options = null,
-        IRunesvanerReadObserver? readObserver = null)
+        IRunesvanerReadObserver? readObserver = null,
+        TimeProvider? timeProvider = null)
     {
         _readObserver = readObserver;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     
         // The database file's directory is the capture root this store creates sidecars in and tightens, so the
         // root is validated rather than the file name (docs/09 §5).
@@ -1042,7 +1049,7 @@ public sealed class SqliteRunesvanerStore
 
         if (_retentionDays > 0)
         {
-            var cutoff = FormatTimestamp(DateTimeOffset.UtcNow.AddDays(-_retentionDays));
+            var cutoff = FormatTimestamp(_timeProvider.GetUtcNow().AddDays(-_retentionDays));
 
             using var command = _connection.CreateCommand();
             command.CommandText =

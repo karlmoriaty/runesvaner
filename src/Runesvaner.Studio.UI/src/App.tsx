@@ -1,6 +1,8 @@
 import { useState } from 'react';
-import type { CostRow, RequestDetail, RequestRow, Segment, SessionRow } from './api';
+import type { ReactNode } from 'react';
+import type { ChildRow, CostRow, RequestDetail, RequestRow, Segment, SessionRow } from './api';
 import {
+  useGetChildrenQuery,
   useGetCostsQuery,
   useGetHealthQuery,
   useGetRequestQuery,
@@ -359,8 +361,108 @@ function exportRequest(record: RequestDetail) {
   URL.revokeObjectURL(url);
 }
 
-function DetailPanel({ requestId, onClose }: { requestId: string; onClose: () => void }) {
+function ChildTree({
+  parent,
+  children,
+  treeSupported,
+  loadError,
+  onSelect
+}: {
+  parent: RequestDetail;
+  children: ChildRow[] | undefined;
+  treeSupported: boolean;
+  loadError: boolean;
+  onSelect: (requestId: string) => void;
+}) {
+  const panel = (body: ReactNode) => (
+    <div className={styles.detailSection}>
+      <div className={styles.kicker}>Agent tree</div>
+      <h3 className={styles.sectionTitle}>Child requests</h3>
+      {body}
+    </div>
+  );
+
+  if (!treeSupported) {
+    return panel(
+      <div className={styles.treeNotice}>
+        The attached store does not declare Filtering, so parent/child links cannot be queried reliably. The
+        tree is withheld rather than shown as a partial tree.
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return panel(
+      <div className={styles.treeNotice}>
+        Child requests could not be loaded for this store.
+      </div>
+    );
+  }
+
+  if (!children || children.length === 0) {
+    return null;
+  }
+
+  const parentStart = Date.parse(parent.startedAtUtc);
+  const scaleUs = Math.max(parent.durationUs, 1);
+
+  return panel(
+    <div className={styles.treeList}>
+      {children.map((child) => {
+        const offsetUs = Math.max(0, (Date.parse(child.startedAtUtc) - parentStart) * 1000);
+        const left = Math.min(100, Math.max(0, (offsetUs / scaleUs) * 100));
+        const width = Math.min(100 - left, Math.max(0.5, (child.durationUs / scaleUs) * 100));
+        const childDuration = Math.max(child.durationUs, 1);
+
+        return (
+          <button
+            type="button"
+            className={styles.treeRow}
+            key={child.requestId}
+            onClick={() => onSelect(child.requestId)}
+            title="Open this child request"
+          >
+            <span className={styles.treeConnector}>└─</span>
+            <span className={styles.treeLabel}>
+              {child.operation}
+              <span className={styles.treeModel}>{child.model}</span>
+            </span>
+            <span className={styles.treeTrack}>
+              <span className={styles.treeChild} style={{ left: `${left}%`, width: `${width}%` }}>
+                {child.segments.map((segment, index) => (
+                  <span
+                    key={`${segment.kind}-${index}`}
+                    className={`${styles.bar} ${segmentTone(segment.kind)}`}
+                    style={{
+                      left: `${Math.min(100, Math.max(0, (segment.startOffsetUs / childDuration) * 100))}%`,
+                      width: `${Math.min(100, Math.max(0.5, (segment.durationUs / childDuration) * 100))}%`
+                    }}
+                  />
+                ))}
+              </span>
+            </span>
+            <span className={styles.treeDuration}>{formatDuration(child.durationUs)}</span>
+            <span className={styles.treeStatus}>{child.status.toLowerCase()}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function DetailPanel({
+  requestId,
+  treeSupported,
+  onSelect,
+  onClose
+}: {
+  requestId: string;
+  treeSupported: boolean;
+  onSelect: (requestId: string) => void;
+  onClose: () => void;
+}) {
   const detail = useGetRequestQuery(requestId);
+  const children = useGetChildrenQuery(requestId, { skip: !treeSupported });
 
   if (detail.isLoading) {
     return <section className={styles.panel}><div className={styles.empty}>Loading request...</div></section>;
@@ -411,6 +513,14 @@ function DetailPanel({ requestId, onClose }: { requestId: string; onClose: () =>
         <h3 className={styles.sectionTitle}>Request waterfall</h3>
         <Waterfall segments={record.segments} totalUs={record.durationUs} />
       </div>
+
+      <ChildTree
+        parent={record}
+        children={children.data}
+        treeSupported={treeSupported}
+        loadError={children.isError}
+        onSelect={onSelect}
+      />
 
       <div className={styles.detailGrid}>
         <div className={styles.detailCard}>
@@ -759,6 +869,9 @@ export function App() {
   const models = rows.length;
   const isLoading = health.isLoading || costs.isLoading || requests.isLoading || sessions.isLoading;
   const hasError = health.isError || costs.isError || requests.isError || sessions.isError;
+  const treeSupported = health.data
+    ? (health.data.capabilities ?? '').split(',').map((value) => value.trim()).includes('Filtering')
+    : true;
 
   return (
     <div className={styles.shell}>
@@ -908,7 +1021,12 @@ export function App() {
         <ComparePanel requests={requests.data ?? []} />
 
         {selectedId ? (
-          <DetailPanel requestId={selectedId} onClose={() => setSelectedId(null)} />
+          <DetailPanel
+            requestId={selectedId}
+            treeSupported={treeSupported}
+            onSelect={(requestId) => setSelectedId(requestId)}
+            onClose={() => setSelectedId(null)}
+          />
         ) : null}
 
         <footer className={styles.footer}>
