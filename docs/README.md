@@ -1,7 +1,7 @@
 # Runesvaner Design Documentation
 
 <!-- status:start -->
-> Current stage: **M1/M2 complete; M3 code scope implemented.** 10 NuGet packages at `0.3.0-alpha.1`, 459 test cases, docs search, five end-to-end examples, and a compatibility matrix.
+> Current stage: **M1/M2 complete; M3 code scope implemented.** 10 NuGet packages at `0.3.0-alpha.2`, 459 test cases, docs search, five end-to-end examples, and a compatibility matrix.
 <!-- status:end -->
 > Repository: https://github.com/karlmoriaty/runesvaner
 > English is the source of truth. Chinese legacy full translation: [`zh-Hans/README.md`](zh-Hans/README.md).
@@ -163,7 +163,7 @@ Key outcomes:
 
 <!-- status-detail:start -->
 M1, M2, and the M3 code scope are implemented. The repository has 10 NuGet packages at
-`0.3.0-alpha.1`, 459 test cases, Windows/Linux CI, and Windows/Linux Native AOT smoke.
+`0.3.0-alpha.2`, 459 test cases, Windows/Linux CI, and Windows/Linux Native AOT smoke.
 <!-- status-detail:end -->
 
 M3 code scope:

@@ -8,7 +8,7 @@
 [![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat)](https://dotnet.microsoft.com/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-c8963e?style=flat)](LICENSE)
 <!-- status-badges:start -->
-[![Version](https://img.shields.io/badge/version-0.3.0--alpha.1-222a33?style=flat)](#status-and-roadmap)
+[![Version](https://img.shields.io/badge/version-0.3.0--alpha.2-222a33?style=flat)](#status-and-roadmap)
 <!-- status-badges:end -->
 [![Docs](https://img.shields.io/badge/docs-online-222a33?style=flat)](https://karlmoriaty.github.io/runesvaner/)
 
@@ -23,7 +23,7 @@
 **Runesvaner** is an in-process performance and cost profiler for .NET AI applications. It breaks a single LLM call, embedding request, or vector search into an explainable **latency waterfall** and a **cost ledger** — built to stay local-first and to survive Native AOT and trimming.
 
 <!-- status:start -->
-> **Preview** — version `0.3.0-alpha.1`, 10 packages, 459 test cases. M1–M2 are complete and the M3 code scope is implemented. NuGet preview publication is deferred by the owner, so build from source for now.
+> **Preview** — version `0.3.0-alpha.2`, 10 packages, 459 test cases. M1–M2 are complete and the M3 code scope is implemented. NuGet preview publication is deferred by the owner, so build from source for now.
 <!-- status:end -->
 
 ## Why Runesvaner
@@ -71,7 +71,7 @@ General APM tells you *this span is slow*. Runesvaner tells you *which segment, 
 
 **Requirements:** .NET SDK `10.0.404+` · Windows 10/11 or Linux (macOS is a non-goal) · Node.js 24 for the Studio UI only.
 
-> **No NuGet install yet.** Preview publication is deferred, so reference the projects from a clone. Every packable project in the solution is versioned `0.3.0-alpha.1`.
+> **No NuGet install yet.** Preview publication is deferred, so reference the projects from a clone. Every packable project in the solution is versioned `0.3.0-alpha.2`.
 
 ```bash
 git clone https://github.com/karlmoriaty/runesvaner.git
@@ -282,7 +282,7 @@ Readable online at **[karlmoriaty.github.io/runesvaner](https://karlmoriaty.gith
 
 ## Status and roadmap
 
-Current release: **`0.3.0-alpha.1`** (10 packages packed and verified in CI, not yet published to NuGet). CI runs on Windows and Linux: build, tests, RAG capture and report, price-table validation, performance gate, package verification, Studio UI build, docs site build, and Native AOT smoke.
+Current release: **`0.3.0-alpha.2`** (10 packages attached to the GitHub Release, not yet published to NuGet). CI runs on Windows and Linux: build, tests, RAG capture and report, price-table validation, performance gate, API baseline, package verification, Studio UI build, docs site build, and Native AOT smoke.
 
 | Milestone | Theme | Status |
 | --- | --- | --- |
