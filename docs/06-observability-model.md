@@ -267,17 +267,19 @@ Meter: `Runesvaner.AI`
 | `runesvaner.ai.tokens` | Counter | `{token}` | token.type (input/output/cached/reasoning/image/audio), provider, model |
 | `runesvaner.ai.cost` | Counter | `{usd}` | provider, model, cost.status |
 | `runesvaner.ai.retries` | Counter | `{retry}` | provider, model, error.type |
-| `runesvaner.ai.cache.hits` | Counter | `{hit}` | provider, model |
-| `runesvaner.ai.vector.search.duration` | Histogram | `s` | collection, status |
-| `runesvaner.ai.tool.duration` | Histogram | `s` | tool.name, status |
-| `runesvaner.collector.queue.length` | ObservableGauge | `{item}` | — |
-<!-- The counters behind these instruments (`RunesvanerSelfMonitor`: enqueued, written, dropped, failed,
-queue length, average persistence latency) are implemented and exposed as `RunesvanerRecorder.Monitor`; the
-instruments themselves are not emitted yet, see the issue queue. -->
+| `runesvaner.ai.cache.hits` | Counter | `{hit}` | operation, provider, model, status (implemented: one per record whose cached input tokens were greater than zero, so the rate is comparable with `runesvaner.ai.requests`) |
+| `runesvaner.ai.vector.search.duration` | Histogram | `s` | operation, provider, model, status (implemented: recorded from each `vector_search` segment; the collection name stays a span attribute because it is high cardinality) |
+| `runesvaner.ai.tool.duration` | Histogram | `s` | operation, provider, model, status (implemented: recorded from each `tool` segment; `tool.name` is not emitted until adapters populate a bounded name, see the issue queue) |
+| `runesvaner.collector.queue.length` | ObservableGauge | `{item}` | — (implemented: created only when a `RunesvanerSelfMonitor` is attached, so an unwired pipeline publishes nothing) |
 | `runesvaner.collector.dropped` | Counter | `{event}` | reason |
-| `runesvaner.collector.flush.duration` | Histogram | `s` | store |
+| `runesvaner.collector.write.duration` | Histogram | `s` | store (implemented; renamed from the planned `flush.duration`, because what is measured is the latency of one record reaching a store — flushing is a no-op for the JSONL and SQLite stores and a bounded drain for the background writer, so the old name promised a quantity that does not exist) |
 
 ### 9.1 Buckets
+
+Implemented: `Create()` attaches these boundaries to the two histograms through `AddView`, so a collector
+reached through this exporter buckets latency the way this document specifies instead of using SDK defaults.
+Exemplars are not configured because the pinned OpenTelemetry version exposes no exemplar filter; metrics are
+recorded inside the activity scope, so a collector that supports exemplars still has a parent to attach.
 
 Request duration: `[0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60]` (consistent with GenAI recommendations).
 
@@ -285,7 +287,9 @@ TTFT: `[0.01, 0.025, 0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 3.2, 6.4, 12.8]`.
 
 ### 9.2 High-Cardinality Rules
 
-Prohibited as metric labels:
+Prohibited as metric labels (enforced: metric labels come from a separate builder that carries only
+operation, provider, model, status, and the per-metric dimensions; the identifiers below stay on spans, and a
+test asserts they never reach a measurement):
 
 - `request_id`, `trace_id`, `session_id`
 - `user_id`, `tenant_id` (raw values)
@@ -327,17 +331,23 @@ operator can turn collection off globally; callers that must emit regardless sho
 | `response_model` | `gen_ai.response.model` | Response name |
 | `input_tokens` | `gen_ai.usage.input_tokens` | |
 | `output_tokens` | `gen_ai.usage.output_tokens` | |
+| `cached_input_tokens` | `gen_ai.usage.cache_read.input_tokens` | Implemented; the earlier `runesvaner.usage.cached_input_tokens` spelling was a divergence from the convention |
+| `reasoning_tokens` | `gen_ai.usage.reasoning.output_tokens` | Implemented; reasoning is an output-side cost in the conventions, and the overlap rule of §6 still applies |
 | `image_tokens`, `image_count` | no standard field | `runesvaner.usage.image_*`, unit travels with the value |
 | `audio_tokens`, `audio_seconds` | no standard field | `runesvaner.usage.audio_*`; semconv has no per-second field yet |
-| `finish_reason` | `gen_ai.response.finish_reasons` | Array |
-| `error.type` | `error.type` | Low cardinality |
-| `server.address` | `server.address` | If available |
-| `server.port` | `server.port` | If available |
+| `finish_reason` | `gen_ai.response.finish_reasons` | Implemented as a single-element array, as the convention specifies |
+| `error.type` | `error.type` | Implemented: the retried HTTP status when the transport recorded one, otherwise the request status; the span status is set to error for a failed record |
+| `server.address` | `server.address` | Implemented from the recorded endpoint, whose query string is discarded before storage |
+| `server.port` | `server.port` | Implemented; omitted when it matches the scheme default |
 | `runesvaner.*` | Custom attributes | Not mapped to standard names |
 
 Risks:
 
 - GenAI semconv is still Development; fields may be renamed.
+- Exemplars cannot be enabled with the pinned OpenTelemetry version (no exemplar filter is exposed), so a
+  metric-to-trace link is not available yet even though metrics are recorded inside the activity scope.
+- `runesvaner.ai.tool.duration` carries no `tool.name` label until adapters record a bounded tool name; an
+  unbounded name would violate §9.2.
 - The mapping table is frozen at M1; every semconv upgrade requires a compatibility review.
 - Do not disguise Runesvaner extension fields as standard fields.
 

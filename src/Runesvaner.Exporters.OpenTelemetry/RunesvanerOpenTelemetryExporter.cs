@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using System.Globalization;
 using OpenTelemetry;
 using OpenTelemetry.Exporter;
 using OpenTelemetry.Metrics;
@@ -14,6 +15,14 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
     /// <summary>The ActivitySource and Meter name used by the exporter.</summary>
     public const string SourceName = "Runesvaner.AI";
 
+    /// <summary>Request duration boundaries from docs/06-observability-model.md §9.1, in seconds.</summary>
+    internal static readonly double[] RequestDurationBuckets =
+        [0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60];
+
+    /// <summary>TTFT boundaries from docs/06-observability-model.md §9.1, in seconds.</summary>
+    internal static readonly double[] TtftBuckets =
+        [0.01, 0.025, 0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 3.2, 6.4, 12.8];
+
     private const string TracesPath = "/v1/traces";
     private const string MetricsPath = "/v1/metrics";
 
@@ -27,6 +36,15 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
     private readonly Counter<double> _cost;
     private readonly Counter<long> _requests;
     private readonly Counter<long> _retries;
+    private readonly Counter<long> _cacheHits;
+    private readonly Histogram<double> _vectorDuration;
+    private readonly Histogram<double> _toolDuration;
+
+    // Created when a collector monitor is attached, so an unwired pipeline publishes nothing.
+    private Counter<long>? _collectorDropped;
+    private Histogram<double>? _collectorWriteDuration;
+    private ObservableGauge<long>? _collectorQueueLength;
+    private volatile CollectorLink? _collectorLink;
 
     /// <summary>Creates an exporter over custom ActivitySource and Meter instances.</summary>
     public RunesvanerOpenTelemetryExporter(ActivitySource? activitySource = null, Meter? meter = null)
@@ -39,7 +57,45 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
         _cost = _meter.CreateCounter<double>("runesvaner.ai.cost", "{usd}");
         _requests = _meter.CreateCounter<long>("runesvaner.ai.requests", "{request}");
         _retries = _meter.CreateCounter<long>("runesvaner.ai.retries", "{retry}");
+
+        // Instrument set from docs/06-observability-model.md §9. Cache hits count records that read a
+        // prompt cache; the two histograms cover the segments that are not a provider text generation.
+        _cacheHits = _meter.CreateCounter<long>("runesvaner.ai.cache.hits", "{hit}");
+        _vectorDuration = _meter.CreateHistogram<double>("runesvaner.ai.vector.search.duration", "s");
+        _toolDuration = _meter.CreateHistogram<double>("runesvaner.ai.tool.duration", "s");
+
+        // Collector self-observation is created on demand in ObserveCollector: an always-on gauge would
+        // publish a queue length of zero for a pipeline nobody wired up, which reads as "healthy" to an
+        // operator watching for lost records. A Meter permits creating instruments after construction.
     }
+
+    /// <summary>
+    /// Publishes the counters of a <see cref="RunesvanerSelfMonitor"/> as collector metrics. The observer is
+    /// installed on the monitor and removed with the returned disposable, so a disposed exporter stops
+    /// reporting.
+    /// </summary>
+    /// <param name="monitor">Counters maintained by the recorder and background writer.</param>
+    /// <returns>A disposable that detaches the observer.</returns>
+    public IDisposable ObserveCollector(RunesvanerSelfMonitor monitor)
+    {
+        ArgumentNullException.ThrowIfNull(monitor);
+
+        _collectorDropped ??= _meter.CreateCounter<long>("runesvaner.collector.dropped", "{event}");
+        _collectorWriteDuration ??= _meter.CreateHistogram<double>(
+            "runesvaner.collector.write.duration",
+            "s");
+        _collectorQueueLength ??= _meter.CreateObservableGauge(
+            "runesvaner.collector.queue.length",
+            ReadQueueLength,
+            "{item}");
+
+        var link = new CollectorLink(this, monitor);
+        _collectorLink = link;
+        monitor.Observer = link;
+        return link;
+    }
+
+    private long ReadQueueLength() => _collectorLink?.Monitor.Snapshot().QueueLength ?? 0;
 
     private RunesvanerOpenTelemetryExporter(
         TracerProvider tracerProvider,
@@ -76,6 +132,19 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
         var meterProvider = Sdk.CreateMeterProviderBuilder()
             .SetResourceBuilder(resource)
             .AddMeter(SourceName)
+            // The documented histogram boundaries (docs/06-observability-model.md §9.1). Without them the
+            // collector picks its own buckets, so a dashboard built against the documented boundaries and a
+            // run through this exporter would not agree. Exemplars are deliberately not configured: this SDK
+            // version exposes no exemplar filter, and metrics are recorded inside the activity scope so a
+            // collector that supports exemplars still sees a parent to tie them to.
+            .AddView("runesvaner.ai.request.duration", new ExplicitBucketHistogramConfiguration
+            {
+                Boundaries = RequestDurationBuckets,
+            })
+            .AddView("runesvaner.ai.ttft", new ExplicitBucketHistogramConfiguration
+            {
+                Boundaries = TtftBuckets,
+            })
             .AddOtlpExporter(otlp =>
             {
                 otlp.Endpoint = metricsEndpoint;
@@ -84,7 +153,14 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
             .Build()
             ?? throw new InvalidOperationException("Failed to create the OpenTelemetry MeterProvider.");
 
-        return new RunesvanerOpenTelemetryExporter(tracerProvider, meterProvider);
+        var exporter = new RunesvanerOpenTelemetryExporter(tracerProvider, meterProvider);
+
+        if (options.Collector is { } monitor)
+        {
+            exporter.ObserveCollector(monitor);
+        }
+
+        return exporter;
     }
 
     /// <summary>
@@ -130,6 +206,10 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
     /// <summary>Emits spans, segments, metrics, and usage for one record.</summary>
     public void Export(RunesvanerRequestRecord record)
     {
+        ArgumentNullException.ThrowIfNull(record);
+
+        // Metrics are recorded inside the activity scope so an exemplar-enabled histogram can attach the
+        // span context, which is what lets a latency spike be clicked through to the request that caused it.
         using (var activity = _activitySource.StartActivity(record.Operation, ActivityKind.Client))
         {
             if (activity is not null)
@@ -137,7 +217,7 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
                 activity.SetStartTime(record.StartedAtUtc.UtcDateTime);
                 activity.SetEndTime(record.StartedAtUtc.UtcDateTime.AddTicks(record.DurationUs * 10));
 
-                foreach (var tag in BuildTags(record))
+                foreach (var tag in SpanTags(record))
                 {
                     activity.SetTag(tag.Key, tag.Value);
                 }
@@ -160,21 +240,34 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
                         segmentTags));
                 }
 
+                if (!string.Equals(record.Status, "Ok", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Without a status the span looks healthy in every tracing UI while the record says the
+                    // call failed, which is precisely the correlation the exporter exists to provide.
+                    activity.SetStatus(ActivityStatusCode.Error, record.Status.ToLowerInvariant());
+                }
+
                 activity.Stop();
             }
-        }
 
-        _requests.Add(1, BuildTags(record));
+            ExportMetrics(record);
+        }
+    }
+
+    private void ExportMetrics(RunesvanerRequestRecord record)
+    {
+        var tags = MetricTags(record);
+        _requests.Add(1, tags);
+        _requestDuration.Record(record.DurationUs / 1_000_000.0, tags);
 
         if (record.Attempt > 1)
         {
             _retries.Add(record.Attempt - 1, RetryTags(record));
         }
-        _requestDuration.Record(record.DurationUs / 1_000_000.0, BuildTags(record));
 
         if (record.TtftUs is { } ttftUs)
         {
-            _ttft.Record(ttftUs / 1_000_000.0, BuildTags(record));
+            _ttft.Record(ttftUs / 1_000_000.0, tags);
         }
 
         if (record.Usage is { } usage)
@@ -185,11 +278,32 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
             AddTokens(usage.ReasoningTokens, "reasoning", record);
             AddTokens(usage.Modal.ImageTokens, "image", record);
             AddTokens(usage.Modal.AudioTokens, "audio", record);
+
+            if (usage.CachedInputTokens > 0)
+            {
+                // A cache hit is a record that read from the prompt cache; counting records rather than
+                // tokens keeps the rate comparable with runesvaner.ai.requests.
+                _cacheHits.Add(1, tags);
+            }
+        }
+
+        // Segment-derived instruments: these are the two measured spans that are not a text generation.
+        foreach (var segment in record.Segments)
+        {
+            switch (segment.Kind)
+            {
+                case SegmentKind.VectorSearch:
+                    _vectorDuration.Record(segment.DurationUs / 1_000_000.0, tags);
+                    break;
+                case SegmentKind.Tool:
+                    _toolDuration.Record(segment.DurationUs / 1_000_000.0, tags);
+                    break;
+            }
         }
 
         if (record.Cost is { Status: CostStatus.Known, Total: { } total } cost)
         {
-            var costTags = BuildTags(record);
+            var costTags = tags;
             costTags.Add("runesvaner.cost.currency", cost.Currency);
             _cost.Add((double)total, costTags);
         }
@@ -198,6 +312,8 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
     /// <summary>Flushes and disposes the tracer and meter providers.</summary>
     public ValueTask DisposeAsync()
     {
+        // Detach first: an observer pointing at a disposed meter would throw inside the write path.
+        _collectorLink?.Dispose();
         _tracerProvider?.Dispose();
         _meterProvider?.Dispose();
         _activitySource.Dispose();
@@ -212,14 +328,14 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
             return;
         }
 
-        var tags = BuildTags(record);
+        var tags = MetricTags(record);
         tags.Add("gen_ai.token.type", type);
         _tokens.Add(value.Value, tags);
     }
 
     private static TagList RetryTags(RunesvanerRequestRecord record)
     {
-        var tags = new TagList { { "runesvaner.request_id", record.RequestId } };
+        var tags = new TagList();
         tags = AddIfPresent(tags, "gen_ai.provider.name", record.Provider);
         tags = AddIfPresent(tags, "gen_ai.request.model", record.RequestModel);
         tags = AddIfPresent(
@@ -231,7 +347,26 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
         return tags;
     }
 
-    private static TagList BuildTags(RunesvanerRequestRecord record)
+    /// <summary>
+    /// Low-cardinality metric labels. docs/06-observability-model.md §9.2 prohibits request, trace, and
+    /// session identifiers as metric labels: the exporter used to put <c>runesvaner.request_id</c> on every
+    /// metric, which turns a per-call identifier into a time-series and exhausts a collector's memory.
+    /// Identifiers stay on the span, where they belong.
+    /// </summary>
+    private static TagList MetricTags(RunesvanerRequestRecord record)
+    {
+        var tags = new TagList
+        {
+            { "gen_ai.operation.name", record.Operation.ToLowerInvariant() },
+            { "runesvaner.status", record.Status.ToLowerInvariant() },
+        };
+
+        tags = AddIfPresent(tags, "gen_ai.provider.name", record.Provider);
+        tags = AddIfPresent(tags, "gen_ai.request.model", record.RequestModel ?? record.ResponseModel);
+        return tags;
+    }
+
+    private static TagList SpanTags(RunesvanerRequestRecord record)
     {
         var tags = new TagList
         {
@@ -265,12 +400,12 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
 
             if (usage.CachedInputTokens is { } cachedInputTokens)
             {
-                tags.Add("runesvaner.usage.cached_input_tokens", cachedInputTokens);
+                tags.Add("gen_ai.usage.cache_read.input_tokens", cachedInputTokens);
             }
 
             if (usage.ReasoningTokens is { } reasoningTokens)
             {
-                tags.Add("runesvaner.usage.reasoning_tokens", reasoningTokens);
+                tags.Add("gen_ai.usage.reasoning.output_tokens", reasoningTokens);
             }
 
             if (usage.Modal is { } modal)
@@ -314,6 +449,30 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
             }
 
             tags.Add("runesvaner.usage.source", usage.Source.ToString().ToLowerInvariant());
+        }
+
+        if (!string.Equals(record.Status, "Ok", StringComparison.OrdinalIgnoreCase))
+        {
+            // The GenAI conventions put a low-cardinality error class on the span; the retried HTTP status is
+            // a better classification than the generic request status when the transport recorded one.
+            tags = AddIfPresent(
+                tags,
+                "error.type",
+                record.Tags is { } statusTags && statusTags.TryGetValue("http.retriedStatus", out var retried)
+                    ? retried
+                    : record.Status.ToLowerInvariant());
+        }
+
+        // server.address and server.port are convention attributes the recorded endpoint can answer, and
+        // they are what makes a slow provider identifiable in a tracing UI.
+        if (record.Tags is { } endpointTags && endpointTags.TryGetValue("endpoint", out var endpoint)
+            && Uri.TryCreate(endpoint, UriKind.Absolute, out var parsed)
+            && !string.IsNullOrEmpty(parsed!.Host))
+        {
+            tags.Add("server.address", parsed.Host);
+
+            var port = parsed.IsDefaultPort ? null : parsed.Port.ToString(CultureInfo.InvariantCulture);
+            tags = AddIfPresent(tags, "server.port", port);
         }
 
         if (record.PossibleDuplicateBilling)
@@ -370,7 +529,12 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
                 tags.Add("runesvaner.stream.tokens_per_second", tokensPerSecond);
             }
 
-            tags = AddIfPresent(tags, "runesvaner.stream.finish_reason", stream.FinishReason);
+            if (stream.FinishReason is { Length: > 0 } finishReason)
+            {
+                // docs/06 §11 maps the finish reason onto the plural array attribute of the GenAI
+                // conventions, not a single string.
+                tags.Add("gen_ai.response.finish_reasons", new[] { finishReason });
+            }
         }
 
         if (record.Tags is { } customTags)
@@ -382,6 +546,43 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
         }
 
         return tags;
+    }
+
+    /// <summary>
+    /// Bridges collector events to instruments. Installed as the monitor's observer and detached on dispose,
+    /// so a stopped exporter cannot keep publishing into a released meter.
+    /// </summary>
+    private sealed class CollectorLink(RunesvanerOpenTelemetryExporter exporter, RunesvanerSelfMonitor monitor)
+        : IRunesvanerCollectorObserver, IDisposable
+    {
+        /// <summary>Gets the monitored counters this link reads the queue length from.</summary>
+        public RunesvanerSelfMonitor Monitor { get; } = monitor;
+
+        public void OnDropped(string reason)
+        {
+            exporter._collectorDropped?.Add(1, new TagList { { "reason", reason } });
+        }
+
+        public void OnWriteCompleted(TimeSpan elapsed, string store)
+        {
+            exporter._collectorWriteDuration?.Record(
+                elapsed.TotalSeconds,
+                new TagList { { "store", store } });
+        }
+
+        public void Dispose()
+        {
+            // Only clear the hook if nobody replaced it in the meantime.
+            if (Monitor.Observer == this)
+            {
+                Monitor.Observer = null;
+            }
+
+            if (exporter._collectorLink == this)
+            {
+                exporter._collectorLink = null;
+            }
+        }
     }
 
     private static TagList AddIfPresent(TagList tags, string key, string? value)
