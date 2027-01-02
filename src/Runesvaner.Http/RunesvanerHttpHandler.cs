@@ -8,6 +8,16 @@ using System.Runtime.CompilerServices;
 namespace Runesvaner.Http;
 
 /// <summary>HTTP handler that records queue, connect, upload, provider wait, and generation segments.</summary>
+/// <remarks>
+/// <para>
+/// Attempt counting relies on seeing every transmission enter <see cref="SendAsync"/>. A retry policy placed
+/// <b>outside</b> this handler (between the client and this handler) retries through it and is counted
+/// automatically. A retry handler placed <b>inside</b> it - closer to the transport - hides its retries behind
+/// one send and is not counted; the same is true of retries <c>SocketsHttpHandler</c> performs on its own,
+/// such as a reconnect after a reset connection. See docs/07-api-design.md §8.6 for the order diagram and the
+/// escape hatch for pipelines where the retry policy must stay underneath.
+/// </para>
+/// </remarks>
 public sealed class RunesvanerHttpHandler : DelegatingHandler
 {
     private readonly RunesvanerHeaderPolicy? _headers;
@@ -20,7 +30,11 @@ public sealed class RunesvanerHttpHandler : DelegatingHandler
     }
 
     /// <summary>Creates a handler around an existing inner handler.</summary>
-    /// <param name="innerHandler">The transport to wrap.</param>
+    /// <param name="innerHandler">
+    /// The transport to wrap, or a custom transport that does not retry. Put retry policies <b>outside</b> this
+    /// handler so each retry crosses <see cref="SendAsync"/> again; retries inside a handler below it are
+    /// invisible to attempt counting unless that handler reports them as described in docs/07-api-design.md §8.6.
+    /// </param>
     public RunesvanerHttpHandler(HttpMessageHandler innerHandler)
         : this(innerHandler, headers: null)
     {

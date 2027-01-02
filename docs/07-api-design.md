@@ -692,6 +692,43 @@ say. Comparing the two shows an SDK ignoring or extending what the provider aske
 
 When no scope is active the work is skipped, so a handler on an unrelated `HttpClient` still allocates nothing.
 
+### 8.6 Handler order and retry visibility (implemented)
+
+Attempt counting works by observing every transmission enter `RunesvanerHttpHandler.SendAsync`. The retry policy
+therefore has to sit **outside** the Runesvaner handler (between the client and the handler), so each retry passes
+through it again and the failed status, `Retry-After`, the measured wait, and the possible duplicate charge are
+all recorded (docs/06-observability-model.md §7.3):
+
+    // Counted: every retry re-enters RunesvanerHttpHandler.
+    var retry = new MyRetryHandler { InnerHandler = new RunesvanerHttpHandler(sockets) };
+    using var client = new HttpClient(retry);
+
+    // NOT counted: this handler retries internally, so SendAsync sees one send.
+    // The same applies to retries SocketsHttpHandler performs itself (for example a reconnect after a reset).
+    using var wrong = new HttpClient(new RunesvanerHttpHandler(
+        new MyRetryHandler { InnerHandler = sockets }));
+
+SDK retry policies that wrap an `HttpClient` from above (`HttpClientPipelineTransport` and similar) already
+satisfy the required order: each SDK retry calls the client, and the client calls the Runesvaner handler again.
+
+When the pipeline cannot be reordered - a retry handler that must stay below this one, or a transport that
+retries internally - that handler is the only place that knows an extra transmission happened. It reports the
+same evidence the handler would have recorded (this is the public escape hatch, not automatic):
+
+    var failedStartUs = RunesvanerRequestContext.NowMicroseconds();
+    // ... first transmission fails with statusCode ...
+    var waited = TimeSpan.FromMilliseconds(backoffMs);
+    RunesvanerRequestContext.Request?.RecordRetryIfSupported(
+        statusCode,
+        retryAfter: retryAfterDelta,
+        waited,
+        failedAtOffsetUs: failedStartUs,
+        mayBeBilled: statusCode is 408 or 409 or (>= 500 and <= 599));
+
+`RecordRetryIfSupported` adds the `RetryWait` segment, increments the attempt count, and applies the same
+`http.retriedStatus` / `billing.status` tags and duplicate-billing flag as an externally observed retry. A 429
+should pass `mayBeBilled: false`; 408, 409, 425, and 5xx pass `true` (docs/14-hidden-requirements.md H-19).
+
 ---
 
 ## 9. MEAI integration API

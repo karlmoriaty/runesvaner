@@ -57,6 +57,45 @@ public sealed class HttpRetryEvidenceTests
     }
 
     [Fact]
+    public async Task InnerRetryPolicyCanReportAttemptsThroughTheEvidenceHelper()
+    {
+        var store = new InMemoryRunesvanerStore();
+        var recorder = new RunesvanerRecorder(store, new RunesvanerOptions());
+
+        using (var request = recorder.StartRequest(new RunesvanerRequestInfo(
+                   RunesvanerOperation.Chat,
+                   "test",
+                   "model-1",
+                   null)))
+        using (RunesvanerRequestContext.Begin(request))
+        {
+            // A retry handler sits below the Runesvaner handler, so the outer send sees only the final 200.
+            // This is the escape hatch for pipelines that cannot be reordered: the inner policy reports the
+            // failed transmission itself, with exactly the evidence the handler would have recorded.
+            var inner = new ReportingRetryHandler(
+                new StubHandler(HttpStatusCode.ServiceUnavailable, HttpStatusCode.OK, "req-inner"),
+                TimeSpan.FromMilliseconds(30));
+            using var invoker = new HttpMessageInvoker(new RunesvanerHttpHandler(inner));
+
+            var response = await invoker.SendAsync(
+                new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1/v1/chat"),
+                TestContext.Current.CancellationToken);
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            request.Complete(new RunesvanerRequestResult(RequestStatus.Ok, 5_000, null));
+        }
+
+        var record = Assert.Single(await store.ReadRequestsAsync(null, 10, TestContext.Current.CancellationToken));
+
+        Assert.Equal(2, record.Attempt);
+        Assert.True(record.PossibleDuplicateBilling);
+        Assert.Equal("503", record.Tags!["http.retriedStatus"]);
+        Assert.Equal("unknown", record.Tags!["billing.status"]);
+        var retryWait = Assert.Single(record.Segments, segment => segment.Kind == SegmentKind.RetryWait);
+        Assert.True(retryWait.DurationUs >= 20_000, $"waited {retryWait.DurationUs}us");
+    }
+
+    [Fact]
     public async Task AFailingAttemptThatIsNeverRetriedCountsOnce()
     {
         var store = new InMemoryRunesvanerStore();
@@ -153,6 +192,47 @@ public sealed class HttpRetryEvidenceTests
         }
 
         return Assert.Single(await store.ReadRequestsAsync(null, 10, TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>
+    /// A retry policy that lives below <see cref="RunesvanerHttpHandler"/> and reports each extra transmission
+    /// through the public evidence helper, the documented escape hatch for pipelines that cannot be reordered.
+    /// </summary>
+    private sealed class ReportingRetryHandler : DelegatingHandler
+    {
+        private readonly TimeSpan _wait;
+
+        public ReportingRetryHandler(HttpMessageHandler inner, TimeSpan wait)
+            : base(inner)
+        {
+            _wait = wait;
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var failedStartUs = RunesvanerRequestContext.NowMicroseconds();
+            var first = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+
+            if ((int)first.StatusCode < 500)
+            {
+                return first;
+            }
+
+            var status = (int)first.StatusCode;
+            first.Dispose();
+            await Task.Delay(_wait, cancellationToken).ConfigureAwait(false);
+
+            RunesvanerRequestContext.Request?.RecordRetryIfSupported(
+                status,
+                retryAfter: null,
+                waited: _wait,
+                failedAtOffsetUs: failedStartUs,
+                mayBeBilled: true);
+
+            return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private sealed class StubHandler : HttpMessageHandler

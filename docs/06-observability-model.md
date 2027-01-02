@@ -272,7 +272,10 @@ reconciliation instead of being added to a recorded total that the provider neve
 counts as an attempt but never as duplicate billing, and two successful calls in one scope — a tool loop — count
 as one attempt. A retry is identified by the second send rather than by a `Retry-After` header, so a sub-second
 backoff still counts; the delay the provider asked for is kept separately as `http.retryAfter`, beside the
-interval that was actually waited.)
+interval that was actually waited. This requires the retry policy to sit outside `RunesvanerHttpHandler`
+(so each retry re-enters it); retries hidden inside a handler below it, or performed internally by
+`SocketsHttpHandler`, must be reported through `RecordRetryIfSupported` as described in
+docs/07-api-design.md §8.6.)
 
 ---
 
