@@ -15,7 +15,7 @@ runs in the repository; it does not mean every combination below has been tested
 | Microsoft.Extensions.VectorData.Abstractions | 10.11.1 |
 | OpenTelemetry / OTLP exporter | 1.21.0 |
 | Microsoft.Data.Sqlite | 10.0.15 |
-| NuGet package version | `0.3.0-alpha.1` |
+| NuGet package version | `0.3.0-alpha.2` |
 
 ## Platform matrix
 

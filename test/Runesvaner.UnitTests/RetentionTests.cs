@@ -54,15 +54,17 @@ public sealed class RetentionTests
     {
         var path = Path.Combine(CreateDirectory(), "retention.db");
 
+        var now = new DateTimeOffset(2026, 11, 27, 0, 0, 0, TimeSpan.Zero);
         using var store = new SqliteRunesvanerStore(
             path,
-            new RunesvanerOptions { RetentionDays = 5 });
+            new RunesvanerOptions { RetentionDays = 5 },
+            timeProvider: new FixedTimeProvider(now));
 
         await store.WriteAsync(
-            CreateRecord(0, DateTimeOffset.UtcNow.AddDays(-10)),
+            CreateRecord(0, now.AddDays(-10)),
             TestContext.Current.CancellationToken);
         await store.WriteAsync(
-            CreateRecord(1, DateTimeOffset.UtcNow),
+            CreateRecord(1, now),
             TestContext.Current.CancellationToken);
 
         await store.PruneAsync(TestContext.Current.CancellationToken);
