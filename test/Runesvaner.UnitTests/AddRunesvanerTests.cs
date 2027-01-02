@@ -271,6 +271,63 @@ public sealed class AddRunesvanerTests
     }
 
     /// <summary>A backend that persists but cannot answer queries, the common shape for a write-only sink.</summary>
+    [Fact]
+    public async Task AddRunesvaner_EmbeddingBuilderAppliesTheConfiguredCaptureMode()
+    {
+        // The generator can be constructed with a policy directly, but almost nobody does that - applications call
+        // AddRunesvaner once and build the generator from the container. If the configured mode stopped at the chat
+        // client, an operator who set Metadata would find prompts described and document batches described as
+        // nothing, and the gap would look like the embedding call had no input.
+        using var provider = new ServiceCollection()
+            .AddRunesvaner(options =>
+            {
+                options.StorageMode = StorageMode.Memory;
+                options.ContentCapture = ContentCaptureMode.Metadata;
+                options.Provider = "embed-provider";
+            })
+            .BuildServiceProvider();
+
+        var generator = new EmbeddingGeneratorBuilder<string, Embedding<float>>(new ThreeVectorGenerator())
+            .UseRunesvaner()
+            .Build(provider);
+
+        await generator.GenerateAsync(
+            ["first", "second"],
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        await provider
+            .GetRequiredService<IRunesvanerRecorder>()
+            .FlushAsync(TestContext.Current.CancellationToken);
+
+        var record = Assert.Single(await provider
+            .GetRequiredService<IRunesvanerQueryStore>()
+            .ReadRequestsAsync(null, 10, TestContext.Current.CancellationToken));
+
+        Assert.Equal("Embeddings", record.Operation);
+        Assert.Equal("first\nsecond".Length, record.Content?.PromptLength);
+
+        // Metadata means the numbers are stored and the documents are not.
+        Assert.Null(record.Content?.Prompt);
+        Assert.NotNull(record.Content?.PromptHash);
+    }
+
+    private sealed class ThreeVectorGenerator
+        : IEmbeddingGenerator<string, Embedding<float>>
+    {
+        public Task<GeneratedEmbeddings<Embedding<float>>> GenerateAsync(
+            IEnumerable<string> values,
+            EmbeddingGenerationOptions? options = null,
+            CancellationToken cancellationToken = default)
+            => Task.FromResult(new GeneratedEmbeddings<Embedding<float>>(
+                [.. values.Select(_ => new Embedding<float>(new float[] { 0.5f, 0.5f }))]));
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+        public void Dispose()
+        {
+        }
+    }
+
     private sealed class WriteOnlyStore : IRunesvanerStore
     {
         public List<RunesvanerRequestRecord> Written { get; } = [];

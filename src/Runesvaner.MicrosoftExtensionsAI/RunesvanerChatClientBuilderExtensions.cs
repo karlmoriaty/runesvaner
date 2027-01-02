@@ -35,22 +35,7 @@ public static class RunesvanerChatClientBuilderExtensions
             multimodal: multimodal));
     }
 
-        /// <summary>
-    /// Builds the capture policy from the registered options, so the redactor, length bound, and hash salt
-    /// configured once in AddRunesvaner are what every decorated client applies.
-    /// </summary>
-    private static RunesvanerContentPolicy? ToContentPolicy(RunesvanerOptions? options)
-        => options is null
-            ? null
-            : new RunesvanerContentPolicy
-            {
-                Mode = options.ContentCapture,
-                Redactor = options.ContentRedactor,
-                MaxCharacters = options.MaxCapturedCharacters,
-                Salt = options.IdentificationSalt ?? RunesvanerIdentity.ProcessSalt,
-            };
-
-    /// <summary>Adds recording and resolves the recorder from dependency injection.</summary>
+        /// <summary>Adds recording and resolves the recorder from dependency injection.</summary>
     public static ChatClientBuilder UseRunesvaner(this ChatClientBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
@@ -66,7 +51,7 @@ public static class RunesvanerChatClientBuilderExtensions
             return new RunesvanerChatClient(
                 inner,
                 recorder,
-                content: ToContentPolicy(options),
+                content: options?.BuildContentPolicy(),
                 provider: string.IsNullOrEmpty(options?.Provider) ? null : options!.Provider,
                 endpoint: options?.Endpoint,
                 estimator: options?.TokenEstimator,

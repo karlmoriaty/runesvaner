@@ -135,6 +135,21 @@ public sealed class RunesvanerOptions
     public int MaxHeaderValueLength { get; set; } = 512;
 
     /// <summary>
+    /// Builds the content policy these options describe, so every decorator applies the same redactor, length
+    /// bound, and hash salt that were configured once - a policy assembled per integration is a policy that
+    /// drifts, and the salt in particular must be shared or two captures from one run cannot be correlated.
+    /// </summary>
+    /// <returns>The policy to hand to a decorator.</returns>
+    public RunesvanerContentPolicy BuildContentPolicy()
+        => new()
+        {
+            Mode = ContentCapture,
+            Redactor = ContentRedactor,
+            MaxCharacters = MaxCapturedCharacters,
+            Salt = IdentificationSalt ?? RunesvanerIdentity.ProcessSalt,
+        };
+
+    /// <summary>
     /// Builds the header policy these options describe.
     /// </summary>
     /// <returns>A policy usable by the HTTP handler; empty options produce a policy that captures nothing.</returns>
