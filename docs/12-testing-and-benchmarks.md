@@ -150,6 +150,19 @@
 | Shutdown and cancellation | a write that already reached storage is not cancelled by stopping the pump |
 | Degradation | five consecutive failures suppress writes; the window is measured through the injected `TimeProvider` so recovery is testable |
 
+### 4.7 Attribution, Identity, and Trace
+
+| Case | Verification |
+| --- | --- |
+| Activity present | `trace_id`, `span_id`, `parent_id` captured as lowercase hex and surviving the storage round trip |
+| No activity | identifiers stored as absent, not as all-zero strings |
+| Downstream propagation | `traceparent` added from the ambient activity; a header the caller set is left alone; no header when nothing is traced |
+| Tenant and user | stored as salted 16-hex hashes; the raw values appear nowhere in the serialized record or tags |
+| Salt behavior | identical hashes for a fixed salt; a fixed salt is required before captures from two runs may be joined |
+| Application columns | `application` and `environment` are record fields with indexed columns, no longer duplicated as tags |
+| Migration | a database captured before these columns existed gains them backfilled from the payload, and filters return the old rows |
+| Index use | `app`, `tenant_hash`, `feature`, and `trace_id` queries use their indexes in the query plan |
+
 ### 5.1 MEAI Version Matrix
 
 | Version line | Status |

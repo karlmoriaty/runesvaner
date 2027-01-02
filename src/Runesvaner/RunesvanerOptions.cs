@@ -54,6 +54,15 @@ public sealed class RunesvanerOptions
     /// <summary>Gets or sets a fixed session identifier for all requests.</summary>
     public string? SessionId { get; set; }
 
+    /// <summary>Gets or sets the salt mixed into tenant and user identifiers before hashing.</summary>
+    /// <remarks>
+    /// docs/09-security-privacy.md §3.2 requires a process-level salt stored in a 0600 configuration file and
+    /// never exported. Until that file exists, leave this unset to get a random salt for the lifetime of the
+    /// process: captures then cannot be joined across restarts by tenant, which is the safe failure. Set it
+    /// explicitly when cross-restart correlation matters, and keep the value out of source control.
+    /// </remarks>
+    public string? IdentificationSalt { get; set; }
+
     /// <summary>Gets or sets the price table; defaults to the embedded verified snapshot.</summary>
     public PriceTable? PricingTable { get; set; } = RunesvanerPriceTableLoader.LoadBuiltIn();
 

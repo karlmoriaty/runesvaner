@@ -37,8 +37,9 @@ public sealed class AttributionAndEstimationTests
         var record = Assert.Single(await store.ReadRequestsAsync(null, 10, TestContext.Current.CancellationToken));
 
         Assert.Equal("openai", record.Provider);
-        Assert.Equal("checkout", record.Tags!["app"]);
-        Assert.Equal("staging", record.Tags!["environment"]);
+        // Application and environment are record columns, not tags.
+        Assert.Equal("checkout", record.Application);
+        Assert.Equal("staging", record.Environment);
         Assert.Equal("payments", record.Tags!["team"]);
 
         // The query string carries credentials, so only the addressed resource may be stored.

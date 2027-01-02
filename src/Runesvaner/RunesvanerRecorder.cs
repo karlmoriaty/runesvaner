@@ -1,11 +1,22 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace Runesvaner;
 
 /// <summary>Creates request scopes, applies sampling, tracks budgets, and persists records.</summary>
 public sealed class RunesvanerRecorder : IRunesvanerRecorder
 {
+    /// <summary>
+    /// Fallback salt for the lifetime of a process, used when RunesvanerOptions.IdentificationSalt is unset.
+    /// Random on purpose: without a configured salt, captures from two runs must not be joinable by tenant,
+    /// which is the safe direction to fail in. docs/09-security-privacy.md §3.2 asks for a 0600 file holding
+    /// the salt; until that exists, correlation across restarts requires an explicit option.
+    /// </summary>
+    internal static string ProcessIdentificationSalt { get; } =
+        Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
+
     private readonly IRunesvanerStore _store;
     private readonly RunesvanerOptions _options;
     private readonly TimeProvider _timeProvider;
@@ -156,6 +167,7 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
         private readonly RunesvanerOptions _options;
         private readonly RunesvanerBudgetTracker? _budget;
         private readonly RunesvanerSelfMonitor _monitor;
+        private readonly RunesvanerTraceContext _trace;
         private readonly string _sessionId;
         private readonly DateTimeOffset _startedAtUtc;
         private readonly long _startTimestamp;
@@ -184,6 +196,7 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
             _options = options;
             _budget = budget;
             _monitor = monitor;
+            _trace = CaptureTrace();
             _startedAtUtc = timeProvider.GetUtcNow();
             _startTimestamp = Stopwatch.GetTimestamp();
         }
@@ -284,6 +297,27 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
             }
         }
 
+        /// <summary>
+        /// Returns the salted, truncated hash of a tenant or user identifier, or null when the call carried
+        /// none. docs/09-security-privacy.md §3.2 requires this representation so a capture file cannot
+        /// identify a customer on its own; the raw value stays in the caller's memory only.
+        /// </summary>
+        private string? IdentityHash(string tagKey)
+        {
+            if (_info.Tags is not { } tags
+                || !tags.TryGetValue(tagKey, out var raw)
+                || string.IsNullOrWhiteSpace(raw))
+            {
+                return null;
+            }
+
+            var salt = _options.IdentificationSalt ?? ProcessIdentificationSalt;
+            var digest = SHA256.HashData(Encoding.UTF8.GetBytes(salt + "\n" + raw));
+
+            // Sixteen hex characters, the width the privacy document specifies for identifiers.
+            return Convert.ToHexStringLower(digest)[..16];
+        }
+
         private void AddEvidenceTag(string key, string value)
         {
             _evidenceTags ??= new Dictionary<string, string>(StringComparer.Ordinal);
@@ -345,7 +379,12 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
                 content,
                 attempts,
                 duplicateBilling,
-                weight);
+                weight,
+                string.IsNullOrEmpty(_options.ApplicationName) ? null : _options.ApplicationName,
+                string.IsNullOrEmpty(_options.Environment) ? null : _options.Environment,
+                IdentityHash(RunesvanerAttributionKeys.Tenant),
+                IdentityHash(RunesvanerAttributionKeys.UserId),
+                _trace);
 
             try
             {
@@ -414,6 +453,28 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
         /// recorder knows (application, environment, endpoint) and the estimator version, so a reader can
         /// tell an invoiced figure from an approximation without dereiving it from usage.source.
         /// </summary>
+        /// <summary>
+        /// Reads the ambient W3C identifiers. An absent activity reports all-zero identifiers, which are
+        /// stored as null so a reader can tell "not traced" from "traced to zeros".
+        /// </summary>
+        private static RunesvanerTraceContext CaptureTrace()
+        {
+            var activity = Activity.Current;
+
+            if (activity is null)
+            {
+                return default;
+            }
+
+            return new RunesvanerTraceContext(
+                ZeroToNull(activity.TraceId.ToHexString()),
+                ZeroToNull(activity.SpanId.ToHexString()),
+                ZeroToNull(activity.ParentSpanId.ToHexString()));
+        }
+
+        private static string? ZeroToNull(string? hex)
+            => string.IsNullOrEmpty(hex) || hex.Trim('0').Length == 0 ? null : hex.ToLowerInvariant();
+
         private void Persist(RunesvanerRequestRecord record)
         {
             ValueTask pending;
@@ -480,7 +541,25 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
 
             if (_info.Tags is { Count: > 0 } supplied)
             {
-                tags = new Dictionary<string, string>(supplied, StringComparer.Ordinal);
+                tags = new Dictionary<string, string>(StringComparer.Ordinal);
+
+                foreach (var pair in supplied)
+                {
+                    // The identity keys only carry values to the hashed columns; the raw identifiers are never
+                    // written into the record.
+                    if (pair.Key == RunesvanerAttributionKeys.Tenant
+                        || pair.Key == RunesvanerAttributionKeys.UserId)
+                    {
+                        continue;
+                    }
+
+                    tags[pair.Key] = pair.Value;
+                }
+
+                if (tags.Count == 0)
+                {
+                    tags = null;
+                }
             }
 
             if (_evidenceTags is { Count: > 0 })
@@ -493,15 +572,8 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
                 }
             }
 
-            if (!string.IsNullOrEmpty(_options.ApplicationName))
-            {
-                Add("app", _options.ApplicationName);
-            }
-
-            if (!string.IsNullOrEmpty(_options.Environment))
-            {
-                Add("environment", _options.Environment);
-            }
+            // Application and environment are record columns with indexed storage, so they are not
+            // duplicated into the tag bag.
 
             if (!string.IsNullOrEmpty(_info.Endpoint))
             {

@@ -72,7 +72,7 @@ Rules:
 ### 3.2 Hashing and identifiers
 
 - `user` / `tenant` are truncated SHA-256 (16 hex) with a process-level salt by default.
-- The salt is stored in a local configuration file with permissions 0600; it is not exported.
+- The salt is stored in a local configuration file with permissions 0600; it is not exported (implemented: `RunesvanerAttributionKeys.Tenant` and `UserId` are hashed into `TenantHash` / `UserHash` with `RunesvanerOptions.IdentificationSalt`, falling back to a random per-process salt so captures from two runs cannot be joined by tenant unless the salt is set explicitly; the raw values are dropped from the recorded tags. The 0600 salt file itself is still open, see the issue queue.)
 - Hashing is not a promise of anonymization; the document clearly states the boundary of "correlatable, irreversible".
 - Low-sensitivity dimensions such as `model`, `provider`, and `feature` are not hashed.
 
