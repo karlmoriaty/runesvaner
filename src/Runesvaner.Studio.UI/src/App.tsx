@@ -390,6 +390,15 @@ function DetailPanel({ requestId, onClose }: { requestId: string; onClose: () =>
               <CostLine label="Cached input" value={formatMoney(cost.cachedInput, cost.currency)} />
               <CostLine label="Output" value={formatMoney(cost.output, cost.currency)} />
               <CostLine label="Reasoning" value={formatMoney(cost.reasoning, cost.currency)} />
+              {cost.modal?.image !== null && cost.modal?.image !== undefined && (
+                <CostLine label="Images" value={formatMoney(cost.modal.image, cost.currency)} />
+              )}
+              {cost.modal?.audio !== null && cost.modal?.audio !== undefined && (
+                <CostLine label="Audio" value={formatMoney(cost.modal.audio, cost.currency)} />
+              )}
+              {cost.modal?.characters != null && (
+                <CostLine label="Characters" value={formatMoney(cost.modal.characters, cost.currency)} />
+              )}
               <CostLine label="Total" value={formatMoney(cost.total, cost.currency)} />
               <div className={styles.costMeta}>
                 {cost.status.toLowerCase()} · price table {cost.priceTableVersion}
@@ -406,6 +415,31 @@ function DetailPanel({ requestId, onClose }: { requestId: string; onClose: () =>
             <span>Output tokens</span><span className={styles.mono}>{usage?.outputTokens ?? '-'}</span>
             <span>Cached tokens</span><span className={styles.mono}>{usage?.cachedInputTokens ?? '-'}</span>
             <span>Reasoning tokens</span><span className={styles.mono}>{usage?.reasoningTokens ?? '-'}</span>
+            {usage?.modal?.imageTokens != null && (
+              <>
+                <span>Image tokens</span><span className={styles.mono}>{usage.modal.imageTokens}</span>
+              </>
+            )}
+            {usage?.modal?.imageCount != null && (
+              <>
+                <span>Images</span><span className={styles.mono}>{usage.modal.imageCount}</span>
+              </>
+            )}
+            {usage?.modal?.audioTokens != null && (
+              <>
+                <span>Audio tokens</span><span className={styles.mono}>{usage.modal.audioTokens}</span>
+              </>
+            )}
+            {usage?.modal?.audioSeconds != null && (
+              <>
+                <span>Audio seconds</span><span className={styles.mono}>{usage.modal.audioSeconds}</span>
+              </>
+            )}
+            {usage?.modal?.characters != null && (
+              <>
+                <span>Characters</span><span className={styles.mono}>{usage.modal.characters}</span>
+              </>
+            )}
             <span>ITL P50</span><span className={styles.mono}>{formatDuration(stream?.itlP50Us ?? null)}</span>
             <span>ITL P95</span><span className={styles.mono}>{formatDuration(stream?.itlP95Us ?? null)}</span>
             <span>Finish reason</span><span className={styles.mono}>{stream?.finishReason ?? '-'}</span>

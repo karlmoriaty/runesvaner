@@ -8,7 +8,8 @@ public sealed record PriceTableDocument(
     [property: JsonPropertyName("currency")] string Currency,
     [property: JsonPropertyName("source")] string? Source,
     [property: JsonPropertyName("retrievedAt")] DateTimeOffset? RetrievedAt,
-    [property: JsonPropertyName("entries")] PriceTableDocumentEntry[] Entries);
+    [property: JsonPropertyName("entries")] PriceTableDocumentEntry[] Entries,
+    [property: JsonPropertyName("pricingModel")] string? PricingModel = null);
 
 /// <summary>One entry in a price table JSON document.</summary>
 public sealed record PriceTableDocumentEntry(
@@ -21,7 +22,12 @@ public sealed record PriceTableDocumentEntry(
     [property: JsonPropertyName("reasoningPerMillion")] decimal? ReasoningPerMillion,
     [property: JsonPropertyName("reasoningIncludedInOutput")] bool ReasoningIncludedInOutput = true,
     [property: JsonPropertyName("batchDiscount")] decimal BatchDiscount = 0m,
-    [property: JsonPropertyName("tiers")] PriceTableDocumentTier[]? Tiers = null);
+    [property: JsonPropertyName("tiers")] PriceTableDocumentTier[]? Tiers = null,
+    [property: JsonPropertyName("imagePerMillion")] decimal? ImagePerMillion = null,
+    [property: JsonPropertyName("pricePerImage")] decimal? PricePerImage = null,
+    [property: JsonPropertyName("audioPerMillion")] decimal? AudioPerMillion = null,
+    [property: JsonPropertyName("pricePerSecond")] decimal? PricePerSecond = null,
+    [property: JsonPropertyName("pricePerCharacter")] decimal? PricePerCharacter = null);
 
 /// <summary>One pricing tier in a price table JSON document.</summary>
 public sealed record PriceTableDocumentTier(

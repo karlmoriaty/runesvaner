@@ -145,13 +145,17 @@ public readonly record struct RunesvanerSegment(
     SegmentMeasurement Measurement,
     int Lane = 0);
 
-/// <summary>Token usage for one request.</summary>
+/// <summary>
+/// Token usage for one request. <c>Modal</c> carries the multimodal quantities (image, audio, and character
+/// counts) that text token totals cannot express, and stays default when the request reported none.
+/// </summary>
 public readonly record struct RunesvanerUsage(
     long? InputTokens,
     long? OutputTokens,
     long? CachedInputTokens,
     long? ReasoningTokens,
-    UsageSource Source);
+    UsageSource Source,
+    RunesvanerModalUsage Modal = default);
 
 /// <summary>Outcome of a request, including attempt and streaming details.</summary>
 public readonly record struct RunesvanerRequestResult(

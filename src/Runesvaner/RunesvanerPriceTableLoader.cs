@@ -113,6 +113,8 @@ public static class RunesvanerPriceTableLoader
 
             ValidateTiers(tiers, source.Provider, source.Model);
 
+            var modal = ModalPricing(source);
+
             var entry = new PriceEntry(
                 source.Provider,
                 source.Model,
@@ -122,7 +124,8 @@ public static class RunesvanerPriceTableLoader
                 source.ReasoningPerMillion,
                 tiers,
                 source.BatchDiscount,
-                source.ReasoningIncludedInOutput);
+                source.ReasoningIncludedInOutput,
+                modal);
 
             Add(entries, $"{source.Provider}/{source.Model}", entry);
 
@@ -140,7 +143,49 @@ public static class RunesvanerPriceTableLoader
             document.Currency,
             entries,
             document.Source,
-            document.RetrievedAt);
+            document.RetrievedAt,
+            document.PricingModel);
+    }
+
+    /// <summary>
+    /// Reads the multimodal rates of an entry. Every rate is optional, because a text-only model has
+    /// none, but a rate that is present must not be negative: a negative price would silently subtract
+    /// spend from the ledger.
+    /// </summary>
+    private static RunesvanerModalPricing? ModalPricing(PriceTableDocumentEntry source)
+    {
+        ValidateOptionalRate(source.ImagePerMillion, "imagePerMillion", source);
+        ValidateOptionalRate(source.PricePerImage, "pricePerImage", source);
+        ValidateOptionalRate(source.AudioPerMillion, "audioPerMillion", source);
+        ValidateOptionalRate(source.PricePerSecond, "pricePerSecond", source);
+        ValidateOptionalRate(source.PricePerCharacter, "pricePerCharacter", source);
+
+        if (source.ImagePerMillion is null
+            && source.PricePerImage is null
+            && source.AudioPerMillion is null
+            && source.PricePerSecond is null
+            && source.PricePerCharacter is null)
+        {
+            return null;
+        }
+
+        return new RunesvanerModalPricing(
+            source.ImagePerMillion,
+            source.PricePerImage,
+            source.AudioPerMillion,
+            source.PricePerSecond,
+            source.PricePerCharacter);
+    }
+
+    private static void ValidateOptionalRate(
+        decimal? value,
+        string name,
+        PriceTableDocumentEntry source)
+    {
+        if (value is { } rate)
+        {
+            ValidateNonNegative(rate, name, source.Provider, source.Model);
+        }
     }
 
     private static void Add(

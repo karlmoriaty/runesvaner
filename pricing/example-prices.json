@@ -7,14 +7,34 @@
     {
       "provider": "sample-rag",
       "model": "echo-1",
-      "aliases": ["echo"],
-      "inputPerMillion": 0.10,
+      "aliases": [
+        "echo"
+      ],
+      "inputPerMillion": 0.1,
       "cachedInputPerMillion": 0.01,
-      "outputPerMillion": 0.20,
+      "outputPerMillion": 0.2,
       "reasoningPerMillion": null,
       "reasoningIncludedInOutput": true,
       "batchDiscount": 0,
       "tiers": []
+    },
+    {
+      "provider": "sample-rag",
+      "model": "vision-1",
+      "aliases": [],
+      "inputPerMillion": 1.0,
+      "cachedInputPerMillion": 0.1,
+      "outputPerMillion": 4.0,
+      "reasoningPerMillion": null,
+      "reasoningIncludedInOutput": true,
+      "batchDiscount": 0,
+      "tiers": [],
+      "imagePerMillion": 2.0,
+      "pricePerImage": null,
+      "audioPerMillion": 6.0,
+      "pricePerSecond": 0.006,
+      "pricePerCharacter": 1.5e-05
     }
-  ]
+  ],
+  "pricingModel": "per_token"
 }

@@ -48,8 +48,9 @@ public static class RunesvanerUsageEstimator
             return reported;
         }
 
-        // The provider side is kept where it exists; only the two counts are estimated. Cached and
-        // reasoning counts stay unknown, because neither can be derived from text.
+        // The provider side is kept where it exists; only the two missing counts are estimated. Cached,
+        // reasoning, and multimodal quantities pass through untouched, because none of them can be derived
+        // from a text length.
         var inputTokens = reported?.InputTokens ?? inputValue;
         var outputTokens = reported?.OutputTokens ?? outputValue;
 
@@ -62,6 +63,7 @@ public static class RunesvanerUsageEstimator
             outputTokens,
             reported?.CachedInputTokens,
             reported?.ReasoningTokens,
-            source);
+            source,
+            reported?.Modal ?? default);
     }
 }

@@ -200,7 +200,10 @@ Rules:
     cached_cost = cached_input_tokens * cached_price / 1_000_000
     output_cost = output_tokens * output_price / 1_000_000
     reasoning_cost = reasoning_tokens * reasoning_price / 1_000_000
-    total = input_cost + cached_cost + output_cost + reasoning_cost
+    image_cost = image_tokens * image_per_million / 1_000_000      # or image_count * price_per_image
+    audio_cost = audio_tokens * audio_per_million / 1_000_000       # or audio_seconds * price_per_second
+    character_cost = characters * price_per_character
+    total = input_cost + cached_cost + output_cost + reasoning_cost + image_cost + audio_cost + character_cost
 
 - Tiered pricing: accumulate by interval; do not repeat at interval boundaries.
 - Batch discount: applied after itemization.
@@ -253,7 +256,7 @@ Meter: `Runesvaner.AI`
 | `runesvaner.ai.requests` | Counter | `{request}` | operation, provider, model, status |
 | `runesvaner.ai.request.duration` | Histogram | `s` | operation, provider, model |
 | `runesvaner.ai.ttft` | Histogram | `s` | operation, provider, model |
-| `runesvaner.ai.tokens` | Counter | `{token}` | token.type (input/output/cached/reasoning), provider, model |
+| `runesvaner.ai.tokens` | Counter | `{token}` | token.type (input/output/cached/reasoning/image/audio), provider, model |
 | `runesvaner.ai.cost` | Counter | `{usd}` | provider, model, cost.status |
 | `runesvaner.ai.retries` | Counter | `{retry}` | provider, model, error.type |
 | `runesvaner.ai.cache.hits` | Counter | `{hit}` | provider, model |
@@ -313,6 +316,8 @@ operator can turn collection off globally; callers that must emit regardless sho
 | `response_model` | `gen_ai.response.model` | Response name |
 | `input_tokens` | `gen_ai.usage.input_tokens` | |
 | `output_tokens` | `gen_ai.usage.output_tokens` | |
+| `image_tokens`, `image_count` | no standard field | `runesvaner.usage.image_*`, unit travels with the value |
+| `audio_tokens`, `audio_seconds` | no standard field | `runesvaner.usage.audio_*`; semconv has no per-second field yet |
 | `finish_reason` | `gen_ai.response.finish_reasons` | Array |
 | `error.type` | `error.type` | Low cardinality |
 | `server.address` | `server.address` | If available |
@@ -351,7 +356,7 @@ Risks:
 | `stream.first_byte` | First byte | offset |
 | `stream.first_token` | First token | offset, chunk_index |
 | `stream.chunk` | Each chunk | offset, length, index |
-| `usage` | Usage determined | input, output, cached, reasoning |
+| `usage` | Usage determined | input, output, cached, reasoning, image, audio, characters |
 | `cost` | Cost calculated | breakdown, status, price_version |
 | `retry` | Retry | attempt, error, backoff |
 | `error` | Error | type, message_hash, stack_hash |
@@ -394,6 +399,8 @@ Risks:
           "input_tokens": 12400,
           "output_tokens": 900,
           "cached_input_tokens": 8000,
+          "image_tokens": 768,
+          "audio_seconds": null,
           "reasoning_tokens": 600,
           "source": "provider"
         },
@@ -401,6 +408,9 @@ Risks:
           "currency": "USD",
           "input": 0.0055,
           "cached_input": 0.0010,
+          "image": 0.0015,
+          "audio": null,
+          "characters": null,
           "output": 0.0090,
           "reasoning": 0.0060,
           "total": 0.0215,

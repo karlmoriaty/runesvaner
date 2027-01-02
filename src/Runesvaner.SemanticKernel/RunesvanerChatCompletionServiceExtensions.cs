@@ -17,6 +17,7 @@ public static class RunesvanerChatCompletionServiceExtensions
     /// <see cref="RunesvanerChatCompletionService"/>.
     /// </param>
     /// <param name="estimator">Estimates token counts the connector omitted.</param>
+    /// <param name="multimodal">How much multimodal usage to read from the provider report.</param>
     public static IChatCompletionService AsRunesvaner(
         this IChatCompletionService inner,
         IRunesvanerRecorder recorder,
@@ -25,7 +26,8 @@ public static class RunesvanerChatCompletionServiceExtensions
         IReadOnlyDictionary<string, string>? tags = null,
         ContentCaptureMode contentCapture = ContentCaptureMode.None,
         Func<object?, RunesvanerUsage?>? usageExtractor = null,
-        IRunesvanerTokenEstimator? estimator = null)
+        IRunesvanerTokenEstimator? estimator = null,
+        MultimodalUsageMode multimodal = MultimodalUsageMode.AdditionalCounts)
     {
         ArgumentNullException.ThrowIfNull(inner);
         ArgumentNullException.ThrowIfNull(recorder);
@@ -38,6 +40,7 @@ public static class RunesvanerChatCompletionServiceExtensions
             tags,
             contentCapture,
             usageExtractor,
-            estimator);
+            estimator,
+            multimodal);
     }
 }

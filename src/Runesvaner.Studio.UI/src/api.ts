@@ -52,12 +52,30 @@ export type RequestQuery = {
   to?: string;
 };
 
+export type ModalUsage = {
+  imageTokens: number | null;
+  imageCount: number | null;
+  audioTokens: number | null;
+  audioSeconds: number | null;
+  characters: number | null;
+  imageUnit: string;
+  audioUnit: string;
+};
+
+export type ModalCost = {
+  image: number | null;
+  audio: number | null;
+  characters: number | null;
+};
+
 export type Usage = {
   inputTokens: number | null;
   outputTokens: number | null;
   cachedInputTokens: number | null;
   reasoningTokens: number | null;
   source: string;
+  // Absent on records written before multimodal usage existed.
+  modal?: ModalUsage;
 };
 
 export type Segment = {
@@ -79,6 +97,7 @@ export type CostBreakdown = {
   status: string;
   priceTableVersion: string;
   priceEntryId: string | null;
+  modal?: ModalCost | null;
 };
 
 export type StreamStats = {

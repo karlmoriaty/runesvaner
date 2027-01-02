@@ -413,7 +413,10 @@ remain open work; `ReadSessionsAsync` covers the session list for now.
     public sealed record PriceTable(
         string Version,
         string Currency,
-        IReadOnlyDictionary<string, PriceEntry> Entries);
+        IReadOnlyDictionary<string, PriceEntry> Entries,
+        string? Source,
+        DateTimeOffset? RetrievedAt,
+        string? PricingModel);          // per_token | per_image | per_char | tiered
 
     public sealed record PriceEntry(
         string Provider,
@@ -423,7 +426,30 @@ remain open work; `ReadSessionsAsync` covers the session list for now.
         decimal OutputPerMillion,
         decimal? ReasoningPerMillion,
         IReadOnlyList<PriceTier>? Tiers,
-        decimal BatchDiscount);
+        decimal BatchDiscount,
+        bool ReasoningIncludedInOutput,
+        RunesvanerModalPricing? Modal); // rates for quantities that are not text tokens
+
+    public sealed record RunesvanerModalPricing(
+        decimal? ImagePerMillion,       // per million image tokens
+        decimal? PricePerImage,         // per image
+        decimal? AudioPerMillion,       // per million audio tokens
+        decimal? PricePerSecond,        // per second of audio
+        decimal? PricePerCharacter);    // per character, typically speech synthesis
+
+    public enum RunesvanerUnit { Unknown, Tokens, Images, Seconds, Characters }
+
+    public readonly record struct RunesvanerModalUsage(
+        long? ImageTokens,
+        long? ImageCount,
+        long? AudioTokens,
+        long? AudioSeconds,
+        long? Characters,
+        RunesvanerUnit ImageUnit,
+        RunesvanerUnit AudioUnit);
+
+    JSON keys per entry, all optional: `imagePerMillion`, `pricePerImage`, `audioPerMillion`,
+    `pricePerSecond`, `pricePerCharacter`; table level: `pricingModel`.
 
 Rules:
 

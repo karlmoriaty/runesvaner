@@ -43,6 +43,14 @@ public sealed class RunesvanerOptions
     /// </remarks>
     public IRunesvanerTokenEstimator? TokenEstimator { get; set; }
 
+    /// <summary>Gets or sets how much multimodal usage the integrations read from a provider report.</summary>
+    /// <remarks>
+    /// The default reads <c>UsageDetails.AdditionalCounts</c>, which is stable surface.
+    /// <see cref="MultimodalUsageMode.ExperimentalTypedCounts"/> additionally reads the typed audio counts
+    /// that Microsoft.Extensions.AI guards behind the experimental <c>MEAI001</c> diagnostic.
+    /// </remarks>
+    public MultimodalUsageMode MultimodalUsage { get; set; } = MultimodalUsageMode.AdditionalCounts;
+
     /// <summary>Gets or sets a fixed session identifier for all requests.</summary>
     public string? SessionId { get; set; }
 

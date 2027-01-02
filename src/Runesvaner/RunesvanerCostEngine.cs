@@ -43,26 +43,54 @@ public static class RunesvanerCostEngine
             : output.Value * entry.OutputPerMillion / Million;
 
         decimal? reasoningCost = null;
-        if (usage.ReasoningTokens is not null)
+        var reasoningUnpriced = false;
+        if (usage.ReasoningTokens is { } reasoningTokens)
         {
-            reasoningCost = entry.ReasoningIncludedInOutput
-                ? 0m
-                : usage.ReasoningTokens.Value * (entry.ReasoningPerMillion ?? 0m) / Million;
+            if (entry.ReasoningIncludedInOutput)
+            {
+                // The provider already prices reasoning inside the output rate, so this zero is a
+                // statement about the provider, not a missing number.
+                reasoningCost = 0m;
+            }
+            else if (entry.ReasoningPerMillion is { } reasoningRate)
+            {
+                reasoningCost = reasoningTokens * reasoningRate / Million;
+            }
+            else
+            {
+                // No rate and not included in output: an unknown price must not silently become free.
+                reasoningUnpriced = true;
+            }
         }
 
-        var status = input is null || output is null
+        var status = input is null || output is null || reasoningUnpriced
             ? CostStatus.Partial
             : CostStatus.Known;
 
-        decimal? total = null;
-        if (inputCost is not null || cachedCost is not null || outputCost is not null || reasoningCost is not null)
+        var (imageCost, audioCost, characterCost, modalUnpriced) = ModalCost(usage.Modal, entry);
+
+        // A quantity whose unit cannot be unified is left unpriced, which makes the ledger partial
+        // rather than quietly cheaper than the invoice (docs/14-hidden-requirements.md H-18).
+        if (modalUnpriced && status == CostStatus.Known)
         {
-            total = (inputCost ?? 0m) + (cachedCost ?? 0m) + (outputCost ?? 0m) + (reasoningCost ?? 0m);
+            status = CostStatus.Partial;
+        }
+
+        decimal? total = null;
+        if (inputCost is not null || cachedCost is not null || outputCost is not null || reasoningCost is not null
+            || imageCost is not null || audioCost is not null || characterCost is not null)
+        {
+            total = (inputCost ?? 0m) + (cachedCost ?? 0m) + (outputCost ?? 0m) + (reasoningCost ?? 0m)
+                + (imageCost ?? 0m) + (audioCost ?? 0m) + (characterCost ?? 0m);
             if (entry.BatchDiscount > 0m)
             {
                 total *= 1m - entry.BatchDiscount;
             }
         }
+
+        var modal = imageCost is null && audioCost is null && characterCost is null
+            ? null
+            : new RunesvanerModalCost(Round6(imageCost), Round6(audioCost), Round6(characterCost));
 
         return new CostBreakdown(
             currency,
@@ -73,7 +101,88 @@ public static class RunesvanerCostEngine
             Round6(total),
             status,
             priceTableVersion,
-            $"{entry.Provider}/{entry.Model}");
+            $"{entry.Provider}/{entry.Model}",
+            modal);
+    }
+
+    /// <summary>
+    /// Prices images, audio, and characters. Only a quantity whose recorded unit has a rate on the entry is
+    /// priced; anything else is reported as unpriced so the caller can mark the breakdown partial.
+    /// </summary>
+    private static (decimal? Image, decimal? Audio, decimal? Characters, bool Unpriced) ModalCost(
+        RunesvanerModalUsage modal,
+        PriceEntry entry)
+    {
+        var pricing = entry.Modal;
+        var unpriced = false;
+
+        decimal? Image()
+        {
+            if (modal.ImageTokens is { } tokens)
+            {
+                if (pricing?.ImagePerMillion is { } perMillion)
+                {
+                    return tokens * perMillion / Million;
+                }
+
+                unpriced = true;
+            }
+
+            if (modal.ImageCount is { } count)
+            {
+                if (pricing?.PricePerImage is { } perImage && modal.ImageUnit is RunesvanerUnit.Images or RunesvanerUnit.Unknown)
+                {
+                    return count * perImage;
+                }
+
+                unpriced = true;
+            }
+
+            return null;
+        }
+
+        decimal? Audio()
+        {
+            if (modal.AudioTokens is { } tokens)
+            {
+                if (pricing?.AudioPerMillion is { } perMillion)
+                {
+                    return tokens * perMillion / Million;
+                }
+
+                unpriced = true;
+            }
+
+            if (modal.AudioSeconds is { } seconds)
+            {
+                if (pricing?.PricePerSecond is { } perSecond && modal.AudioUnit is RunesvanerUnit.Seconds or RunesvanerUnit.Unknown)
+                {
+                    return seconds * perSecond;
+                }
+
+                unpriced = true;
+            }
+
+            return null;
+        }
+
+        decimal? Characters()
+        {
+            if (modal.Characters is not { } characters)
+            {
+                return null;
+            }
+
+            if (pricing?.PricePerCharacter is { } perCharacter)
+            {
+                return characters * perCharacter;
+            }
+
+            unpriced = true;
+            return null;
+        }
+
+        return (Image(), Audio(), Characters(), unpriced);
     }
 
     private static decimal TieredInputCost(decimal tokens, PriceEntry entry)

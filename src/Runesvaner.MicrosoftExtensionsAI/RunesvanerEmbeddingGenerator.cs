@@ -14,6 +14,7 @@ public sealed class RunesvanerEmbeddingGenerator
     private readonly string? _endpoint;
     private readonly IReadOnlyDictionary<string, string>? _tags;
     private readonly IRunesvanerTokenEstimator? _estimator;
+    private readonly MultimodalUsageMode _multimodal;
 
     /// <summary>Creates a recording decorator around an inner embedding generator.</summary>
     /// <param name="inner">The generator to call.</param>
@@ -22,13 +23,15 @@ public sealed class RunesvanerEmbeddingGenerator
     /// <param name="endpoint">Endpoint recorded with each call, stripped of its query.</param>
     /// <param name="tags">Tags attached to every recorded call.</param>
     /// <param name="estimator">Estimates the input token count when the provider omits usage.</param>
+    /// <param name="multimodal">How much multimodal usage to read from the provider report.</param>
     public RunesvanerEmbeddingGenerator(
         IEmbeddingGenerator<string, Embedding<float>> inner,
         IRunesvanerRecorder recorder,
         string? provider = null,
         string? endpoint = null,
         IReadOnlyDictionary<string, string>? tags = null,
-        IRunesvanerTokenEstimator? estimator = null)
+        IRunesvanerTokenEstimator? estimator = null,
+        MultimodalUsageMode multimodal = MultimodalUsageMode.AdditionalCounts)
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         _recorder = recorder ?? throw new ArgumentNullException(nameof(recorder));
@@ -36,6 +39,7 @@ public sealed class RunesvanerEmbeddingGenerator
         _endpoint = endpoint;
         _tags = tags;
         _estimator = estimator;
+        _multimodal = multimodal;
     }
 
     /// <summary>Generates embeddings and records batch metadata and usage.</summary>
@@ -112,7 +116,8 @@ public sealed class RunesvanerEmbeddingGenerator
                     reported.OutputTokenCount,
                     reported.CachedInputTokenCount,
                     reported.ReasoningTokenCount,
-                    UsageSource.Provider);
+                    UsageSource.Provider,
+                    RunesvanerMultimodalUsage.Extract(reported.AdditionalCounts, _multimodal));
 
             if (RunesvanerUsageEstimator.Fill(usage, inputText, null, _estimator) is { } measured)
             {

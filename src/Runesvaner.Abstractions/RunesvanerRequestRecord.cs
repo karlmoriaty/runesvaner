@@ -32,6 +32,8 @@ public sealed record RunesvanerRequestRecord(
 [JsonSerializable(typeof(RunesvanerRequestRecord[]))]
 [JsonSerializable(typeof(CostBreakdown))]
 [JsonSerializable(typeof(RunesvanerStreamStats))]
+[JsonSerializable(typeof(RunesvanerModalUsage))]
+[JsonSerializable(typeof(RunesvanerModalCost))]
 public partial class RunesvanerJsonContext : JsonSerializerContext
 {
 }
