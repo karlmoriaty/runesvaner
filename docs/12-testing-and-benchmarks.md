@@ -139,6 +139,17 @@
 | Reconciliation | rows keyed by provider/model/currency; attempts and at-risk counts reported |
 | OTLP | `runesvaner.attempt` attribute and `runesvaner.ai.retries` metric |
 
+### 4.6 Writer Path
+
+| Case | Verification |
+| --- | --- |
+| Slow store | `IRunesvanerRequest.Complete` returns while the store write is still open; the record is written when the store finishes |
+| Store throws after the caller returned | the failure is counted in the self-monitor rather than surfacing in the business request |
+| Flush with an in-flight record | `FlushAsync` does not report success while a record has left the queue but not reached storage |
+| Shutdown with a stuck store | every enqueued record ends up counted as written, dropped, or failed; the drain stops at `BackgroundDrainTimeout` instead of waiting forever |
+| Shutdown and cancellation | a write that already reached storage is not cancelled by stopping the pump |
+| Degradation | five consecutive failures suppress writes; the window is measured through the injected `TimeProvider` so recovery is testable |
+
 ### 5.1 MEAI Version Matrix
 
 | Version line | Status |

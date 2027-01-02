@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 
 namespace Runesvaner;
@@ -9,30 +8,42 @@ public sealed class RunesvanerBackgroundStore : IRunesvanerStore, IDisposable
     private const int FailureThreshold = 5;
     private static readonly TimeSpan DegradeDuration = TimeSpan.FromSeconds(30);
 
+
     private readonly IRunesvanerStore _inner;
     private readonly RunesvanerSelfMonitor _monitor;
+    private readonly TimeProvider _timeProvider;
+    private readonly TimeSpan _drainBudget;
     private readonly int _capacity;
     private readonly Queue<RunesvanerRequestRecord> _queue = new();
     private readonly object _gate = new();
     private readonly SemaphoreSlim _signal = new(0);
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _pump;
-    private int _inFlight;
+    private int _outstanding;
     private int _consecutiveFailures;
-    private long _degradedUntil;
+    private long _degradedUntilTicks;
     private int _disposed;
 
     /// <summary>Wraps an inner store with a bounded queue and a background pump.</summary>
     public RunesvanerBackgroundStore(
         IRunesvanerStore inner,
         RunesvanerOptions? options = null,
-        RunesvanerSelfMonitor? monitor = null)
+        RunesvanerSelfMonitor? monitor = null,
+        TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(inner);
 
         _inner = inner;
+        // Counters belong to the instance by default so a composed pipeline can decide what is shared, and
+        // isolated stores cannot read each other's numbers.
         _monitor = monitor ?? new RunesvanerSelfMonitor();
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _capacity = Math.Clamp(options?.BackgroundQueueCapacity ?? 4_096, 1, 1_000_000);
+        _drainBudget = options?.BackgroundDrainTimeout ?? TimeSpan.FromSeconds(5);
+        if (_drainBudget <= TimeSpan.Zero)
+        {
+            _drainBudget = TimeSpan.FromSeconds(5);
+        }
         _pump = Task.Run(() => PumpAsync(_stop.Token));
     }
 
@@ -47,32 +58,34 @@ public sealed class RunesvanerBackgroundStore : IRunesvanerStore, IDisposable
         ArgumentNullException.ThrowIfNull(record);
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (Volatile.Read(ref _disposed) != 0)
-        {
-            _monitor.RecordDropped();
-            return ValueTask.CompletedTask;
-        }
-
-        lock (_gate)
-        {
-            if (_queue.Count >= _capacity)
-            {
-                _queue.Dequeue();
-                _monitor.RecordDropped();
-            }
-
-            _queue.Enqueue(record);
-            _monitor.SetQueueLength(_queue.Count);
-        }
-
-        _monitor.RecordEnqueued();
-
         try
         {
+            lock (_gate)
+            {
+                // Checked inside the lock: Dispose marks shutdown under the same lock, so a record cannot
+                // slip into a queue whose pump has already stopped.
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    _monitor.RecordDropped();
+                    return ValueTask.CompletedTask;
+                }
+
+                if (_queue.Count >= _capacity)
+                {
+                    _queue.Dequeue();
+                    _monitor.RecordDropped();
+                }
+
+                _queue.Enqueue(record);
+                _monitor.SetQueueLength(_queue.Count);
+                _monitor.RecordEnqueued();
+            }
+
             _signal.Release();
         }
         catch (ObjectDisposedException)
         {
+            // Concurrent shutdown: the record left the caller safely but will never be persisted.
             _monitor.RecordDropped();
         }
 
@@ -94,10 +107,12 @@ public sealed class RunesvanerBackgroundStore : IRunesvanerStore, IDisposable
             int pending;
             lock (_gate)
             {
-                pending = _queue.Count;
+                // A record counted as in flight has left the queue but not the storage stack, so both
+                // counters have to reach zero before a flush may claim the data is durable.
+                pending = _queue.Count + Volatile.Read(ref _outstanding);
             }
 
-            if (pending == 0 && Volatile.Read(ref _inFlight) == 0)
+            if (pending == 0)
             {
                 break;
             }
@@ -111,36 +126,99 @@ public sealed class RunesvanerBackgroundStore : IRunesvanerStore, IDisposable
     /// <summary>Flushes pending work, stops the pump, and releases resources.</summary>
     public void Dispose()
     {
-        if (Volatile.Read(ref _disposed) != 0)
+        lock (_gate)
         {
-            return;
-        }
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
 
-        try
-        {
-            FlushAsync().AsTask().Wait(TimeSpan.FromSeconds(5));
-        }
-        catch (AggregateException)
-        {
-        }
-
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
-        {
-            return;
+            _disposed = 1;
         }
 
         _stop.Cancel();
 
+        bool pumpFinished;
+
         try
         {
-            _pump.Wait(TimeSpan.FromSeconds(5));
+            // The pump is not cancelled mid-write, so a record that reached storage can still finish.
+            pumpFinished = _pump.Wait(_drainBudget);
         }
         catch (AggregateException)
         {
+            pumpFinished = true;
+        }
+
+        if (!pumpFinished)
+        {
+            // The pump is stuck on a store that will not answer before shutdown ends. Count what it holds as
+            // dropped: over-counting a write that lands later is far worse than losing records in silence.
+            _monitor.RecordDropped(Volatile.Read(ref _outstanding));
+        }
+
+        DrainRemaining();
+
+        try
+        {
+            _inner.FlushAsync().AsTask().Wait(_drainBudget);
+        }
+        catch (Exception)
+        {
+            _monitor.RecordFailed();
         }
 
         _signal.Dispose();
         _stop.Dispose();
+    }
+
+    /// <summary>
+    /// Writes what the stopped pump left behind instead of discarding it, and counts everything that could
+    /// not be written as dropped. Without this step a shutdown loses records in silence.
+    /// </summary>
+    private void DrainRemaining()
+    {
+        List<RunesvanerRequestRecord> remaining;
+
+        lock (_gate)
+        {
+            remaining = [.. _queue];
+            _queue.Clear();
+            _monitor.SetQueueLength(0);
+        }
+
+        var started = _timeProvider.GetTimestamp();
+
+        for (var i = 0; i < remaining.Count; i++)
+        {
+            if (_timeProvider.GetElapsedTime(started, _timeProvider.GetTimestamp()) >= _drainBudget)
+            {
+                // The drain is time-boxed so a hung disk cannot hang process shutdown. Whatever is left is
+                // counted as dropped rather than left unaccounted for.
+                _monitor.RecordDropped(remaining.Count - i);
+                return;
+            }
+
+            var writeStarted = _timeProvider.GetTimestamp();
+
+            try
+            {
+                if (!_inner.WriteAsync(remaining[i]).AsTask().Wait(_drainBudget))
+                {
+                    // Waiting with a budget reports a timeout as a false result, which must not be read as a
+                    // completed write.
+                    _monitor.RecordDropped(remaining.Count - i);
+                    return;
+                }
+
+                _monitor.RecordWritten(
+                    _timeProvider.GetElapsedTime(writeStarted, _timeProvider.GetTimestamp()));
+            }
+            catch (Exception)
+            {
+                _monitor.RecordFailed();
+            }
+        }
     }
 
     private async Task PumpAsync(CancellationToken cancellationToken)
@@ -155,46 +233,51 @@ public sealed class RunesvanerBackgroundStore : IRunesvanerStore, IDisposable
             {
                 break;
             }
+            catch (ObjectDisposedException)
+            {
+                // Dispose released the semaphore while this wait was pending, which means shutdown.
+                break;
+            }
 
             if (!TryDequeue(out var record))
             {
                 continue;
             }
 
-            if (IsDegraded())
-            {
-                _monitor.RecordDropped();
-                continue;
-            }
-
-            Interlocked.Exchange(ref _inFlight, 1);
-            var started = Stopwatch.GetTimestamp();
-
             try
             {
-                await _inner.WriteAsync(record, cancellationToken).ConfigureAwait(false);
-                _monitor.RecordWritten(Stopwatch.GetElapsedTime(started));
-                Interlocked.Exchange(ref _consecutiveFailures, 0);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                _monitor.RecordDropped();
-                break;
-            }
-            catch (Exception)
-            {
-                _monitor.RecordFailed();
-
-                if (Interlocked.Increment(ref _consecutiveFailures) >= FailureThreshold)
+                if (IsDegraded())
                 {
-                    var until = Stopwatch.GetTimestamp() +
-                        (long)(DegradeDuration.TotalSeconds * Stopwatch.Frequency);
-                    Interlocked.Exchange(ref _degradedUntil, until);
+                    _monitor.RecordDropped();
+                    continue;
+                }
+
+                var started = _timeProvider.GetTimestamp();
+
+                try
+                {
+                    // Deliberately CancellationToken.None: cancelling the pump used to cancel writes that had
+                    // already reached storage, turning an orderly shutdown into lost records.
+                    await _inner.WriteAsync(record, CancellationToken.None).ConfigureAwait(false);
+                    _monitor.RecordWritten(
+                        _timeProvider.GetElapsedTime(started, _timeProvider.GetTimestamp()));
+                    Interlocked.Exchange(ref _consecutiveFailures, 0);
+                }
+                catch (Exception)
+                {
+                    _monitor.RecordFailed();
+
+                    if (Interlocked.Increment(ref _consecutiveFailures) >= FailureThreshold)
+                    {
+                        Interlocked.Exchange(
+                            ref _degradedUntilTicks,
+                            _timeProvider.GetUtcNow().Ticks + DegradeDuration.Ticks);
+                    }
                 }
             }
             finally
             {
-                Interlocked.Exchange(ref _inFlight, 0);
+                Interlocked.Decrement(ref _outstanding);
             }
         }
     }
@@ -209,6 +292,9 @@ public sealed class RunesvanerBackgroundStore : IRunesvanerStore, IDisposable
                 return false;
             }
 
+            // Counted while still inside the lock, so a flush can never observe an empty queue with a record
+            // that has left the queue but not yet been written.
+            _outstanding++;
             _monitor.SetQueueLength(_queue.Count);
             return true;
         }
@@ -216,19 +302,19 @@ public sealed class RunesvanerBackgroundStore : IRunesvanerStore, IDisposable
 
     private bool IsDegraded()
     {
-        var until = Interlocked.Read(ref _degradedUntil);
+        var until = Interlocked.Read(ref _degradedUntilTicks);
 
         if (until == 0)
         {
             return false;
         }
 
-        if (Stopwatch.GetTimestamp() < until)
+        if (_timeProvider.GetUtcNow().Ticks < until)
         {
             return true;
         }
 
-        Interlocked.Exchange(ref _degradedUntil, 0);
+        Interlocked.Exchange(ref _degradedUntilTicks, 0);
         Interlocked.Exchange(ref _consecutiveFailures, 0);
         return false;
     }

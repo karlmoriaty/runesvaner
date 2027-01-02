@@ -40,7 +40,8 @@ public static class RunesvanerServiceCollectionExtensions
             new RunesvanerRecorder(
                 provider.GetRequiredService<IRunesvanerStore>(),
                 options,
-                budget: provider.GetRequiredService<RunesvanerBudgetTracker>()));
+                budget: provider.GetRequiredService<RunesvanerBudgetTracker>(),
+                monitor: provider.GetRequiredService<RunesvanerSelfMonitor>()));
 
         if (options.StorageMode == StorageMode.Jsonl)
         {
@@ -79,6 +80,12 @@ public static class RunesvanerServiceCollectionExtensions
         {
             throw new InvalidOperationException(
                 "RunesvanerOptions.StoragePath is required unless StorageMode is Memory.");
+        }
+
+        if (options.BackgroundDrainTimeout <= TimeSpan.Zero)
+        {
+            throw new InvalidOperationException(
+                "RunesvanerOptions.BackgroundDrainTimeout must be positive.");
         }
 
         if (options.BackgroundQueueCapacity < 1)

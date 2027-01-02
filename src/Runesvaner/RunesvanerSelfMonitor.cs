@@ -12,6 +12,14 @@ public sealed record RunesvanerSelfMonitorSnapshot(
 /// <summary>Thread-safe counters for queueing, persistence, drops, and failures.</summary>
 public sealed class RunesvanerSelfMonitor
 {
+    /// <summary>
+    /// The counters a recorder or background writer uses when none was supplied. Counters are process-wide
+    /// diagnostics, so sharing one instance keeps <c>doctor</c> and an application's own health probe reading
+    /// the same numbers instead of two halves of the pipeline.
+    /// </summary>
+    public static RunesvanerSelfMonitor Shared { get; } = new();
+
+
     private long _enqueued;
     private long _written;
     private long _dropped;
@@ -31,6 +39,15 @@ public sealed class RunesvanerSelfMonitor
 
     /// <summary>Records a dropped request.</summary>
     public void RecordDropped() => Interlocked.Increment(ref _dropped);
+
+    /// <summary>Records several dropped requests at once, for a queue abandoned at shutdown.</summary>
+    public void RecordDropped(int count)
+    {
+        if (count > 0)
+        {
+            Interlocked.Add(ref _dropped, count);
+        }
+    }
 
     /// <summary>Records a failed write.</summary>
     public void RecordFailed() => Interlocked.Increment(ref _failed);

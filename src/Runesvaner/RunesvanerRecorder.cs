@@ -10,14 +10,24 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
     private readonly RunesvanerOptions _options;
     private readonly TimeProvider _timeProvider;
     private readonly RunesvanerBudgetTracker? _budget;
+    private readonly RunesvanerSelfMonitor _monitor;
     private readonly string _sessionId;
 
-    /// <summary>Creates a recorder over the supplied store, options, clock, and budget tracker.</summary>
+    /// <summary>Creates a recorder over the supplied store, options, clock, budget tracker, and counters.</summary>
+    /// <param name="store">Destination for completed records.</param>
+    /// <param name="options">Collection configuration.</param>
+    /// <param name="timeProvider">Clock used for timestamps, overridable in tests.</param>
+    /// <param name="budget">Budget tracker, created from the options when omitted.</param>
+    /// <param name="monitor">
+    /// Counters for persistence failures. Without one a failed write stays invisible, and the pipeline is
+    /// specified to never break the business request, so counting is the only remaining signal.
+    /// </param>
     public RunesvanerRecorder(
         IRunesvanerStore store,
         RunesvanerOptions? options = null,
         TimeProvider? timeProvider = null,
-        RunesvanerBudgetTracker? budget = null)
+        RunesvanerBudgetTracker? budget = null,
+        RunesvanerSelfMonitor? monitor = null)
     {
         _store = store;
         _options = options ?? new RunesvanerOptions();
@@ -25,6 +35,10 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
         // The thresholds and the alert callback live on the options, so a recorder built from them has
         // to own a tracker; taking one by hand still wins.
         _budget = budget ?? (_options.Budget.NeedsTracking() ? new RunesvanerBudgetTracker(_options.Budget) : null);
+
+        // The pipeline swallows persistence failures on purpose, so counting is the only way an operator
+        // learns records are being lost; a recorder without counters would hide that.
+        _monitor = monitor ?? new RunesvanerSelfMonitor();
         _sessionId = _options.SessionId ?? Guid.NewGuid().ToString("N");
 
         if (_options.SamplingRate is < 0 or > 1)
@@ -55,6 +69,9 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
     /// <summary>Gets the session identifier used by this recorder.</summary>
     public string SessionId => _sessionId;
 
+    /// <summary>Gets the persistence counters this recorder reports write failures to.</summary>
+    public RunesvanerSelfMonitor Monitor => _monitor;
+
     /// <summary>Gets whether collection is enabled.</summary>
     public bool IsEnabled => _options.Enabled;
 
@@ -74,7 +91,8 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
             _store,
             _options,
             _timeProvider,
-            _budget);
+            _budget,
+            _monitor);
     }
 
     /// <summary>Flushes pending records to the underlying store.</summary>
@@ -137,6 +155,7 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
         private readonly IRunesvanerStore _store;
         private readonly RunesvanerOptions _options;
         private readonly RunesvanerBudgetTracker? _budget;
+        private readonly RunesvanerSelfMonitor _monitor;
         private readonly string _sessionId;
         private readonly DateTimeOffset _startedAtUtc;
         private readonly long _startTimestamp;
@@ -155,7 +174,8 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
             IRunesvanerStore store,
             RunesvanerOptions options,
             TimeProvider timeProvider,
-            RunesvanerBudgetTracker? budget)
+            RunesvanerBudgetTracker? budget,
+            RunesvanerSelfMonitor monitor)
         {
             RequestId = requestId;
             _sessionId = sessionId;
@@ -163,6 +183,7 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
             _store = store;
             _options = options;
             _budget = budget;
+            _monitor = monitor;
             _startedAtUtc = timeProvider.GetUtcNow();
             _startTimestamp = Stopwatch.GetTimestamp();
         }
@@ -335,14 +356,10 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
                 // Budget reporting must never break the business request.
             }
 
-            try
-            {
-                _store.WriteAsync(record).AsTask().GetAwaiter().GetResult();
-            }
-            catch (Exception)
-            {
-                // Collection must never break the business request.
-            }
+            // Persistence must not run on the caller's thread: a slow disk or a contended database would
+            // otherwise show up as provider latency, which is the exact measurement this project sells.
+            // Synchronous stores still finish inline, which keeps the common in-process path allocation-free.
+            Persist(record);
         }
 
         private (bool Keep, double Weight) EvaluateTailSampling(
@@ -397,6 +414,55 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
         /// recorder knows (application, environment, endpoint) and the estimator version, so a reader can
         /// tell an invoiced figure from an approximation without dereiving it from usage.source.
         /// </summary>
+        private void Persist(RunesvanerRequestRecord record)
+        {
+            ValueTask pending;
+
+            try
+            {
+                pending = _store.WriteAsync(record);
+            }
+            catch (Exception)
+            {
+                _monitor.RecordFailed();
+                return;
+            }
+
+            if (pending.IsCompletedSuccessfully)
+            {
+                return;
+            }
+
+            if (pending.IsCompleted)
+            {
+                try
+                {
+                    pending.GetAwaiter().GetResult();
+                }
+                catch (Exception)
+                {
+                    _monitor.RecordFailed();
+                }
+
+                return;
+            }
+
+            _ = ObserveAsync(pending.AsTask());
+        }
+
+        private async Task ObserveAsync(Task write)
+        {
+            try
+            {
+                await write.ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // Collection must never break the business request, but a lost record has to be counted.
+                _monitor.RecordFailed();
+            }
+        }
+
         private Dictionary<string, string>? CompleteTags(RunesvanerUsage? usage)
         {
             Dictionary<string, string>? tags = null;
