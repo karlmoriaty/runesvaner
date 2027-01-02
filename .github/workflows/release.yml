@@ -5,6 +5,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to publish, e.g. v0.3.0-alpha.2'
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -16,16 +21,24 @@ jobs:
     timeout-minutes: 30
     env:
       NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
-      - name: Require a tag ref
+      - name: Validate tag
         run: |
-          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
-            echo "Dispatch this workflow from a release tag, e.g. gh workflow run release.yml --ref v0.3.0-alpha.2" >&2
+          case "$RELEASE_TAG" in
+            v*) ;;
+            *) echo "RELEASE_TAG must be a v* tag, got '$RELEASE_TAG'" >&2; exit 1 ;;
+          esac
+
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            echo "Push events must reference a tag." >&2
             exit 1
           fi
 
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
@@ -73,18 +86,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           prerelease_flag=""
-          case "$GITHUB_REF_NAME" in
+          case "$RELEASE_TAG" in
             *-*) prerelease_flag="--prerelease" ;;
           esac
 
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" artifacts/packages/*.nupkg --clobber
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" artifacts/packages/*.nupkg --clobber
             if [ -n "$prerelease_flag" ]; then
-              gh release edit "$GITHUB_REF_NAME" --prerelease
+              gh release edit "$RELEASE_TAG" --prerelease
             fi
           else
-            gh release create "$GITHUB_REF_NAME" artifacts/packages/*.nupkg \
-              --title "Runesvaner ${GITHUB_REF_NAME#v}" \
+            gh release create "$RELEASE_TAG" artifacts/packages/*.nupkg \
+              --title "Runesvaner ${RELEASE_TAG#v}" \
               --generate-notes \
               $prerelease_flag
           fi

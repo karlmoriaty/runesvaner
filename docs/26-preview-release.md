@@ -2,10 +2,10 @@
 
 This runbook is for the repository owner. It does not store or request credentials.
 
-The automated path is `.github/workflows/release.yml`: pushing a `v*` tag, or dispatching it from an existing tag
-with `gh workflow run release.yml --ref v0.3.0-alpha.2`, builds, tests, packs, and verifies the ten packages,
-publishes to NuGet when the repository secret `NUGET_API_KEY` is configured, and creates or updates the GitHub
-Release with the `.nupkg` assets. The manual steps below remain the fallback.
+The automated path is `.github/workflows/release.yml`: pushing a `v*` tag, or publishing an existing tag from the
+default branch with `gh workflow run release.yml -f tag=v0.3.0-alpha.2`, builds, tests, packs, and verifies the ten
+packages, publishes to NuGet when the repository secret `NUGET_API_KEY` is configured, and creates or updates the
+GitHub Release with the `.nupkg` assets. The manual steps below remain the fallback.
 
 ## 1. Prerequisites
 
