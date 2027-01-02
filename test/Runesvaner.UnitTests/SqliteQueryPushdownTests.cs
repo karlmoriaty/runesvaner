@@ -162,8 +162,9 @@ public sealed class SqliteQueryPushdownTests
 
         using var version = connection.CreateCommand();
         version.CommandText = "PRAGMA user_version;";
-        // The store stamps its own schema version; 3 added the attribution and trace columns.
-        Assert.Equal(3, Convert.ToInt32(version.ExecuteScalar(), CultureInfo.InvariantCulture));
+        // The store stamps its own schema version: 3 added the attribution and trace columns, 4 added the
+        // agent-step parent link. Deliberately a literal, so a schema change has to be noticed here.
+        Assert.Equal(4, Convert.ToInt32(version.ExecuteScalar(), CultureInfo.InvariantCulture));
 
         using var plan = connection.CreateCommand();
         plan.CommandText =

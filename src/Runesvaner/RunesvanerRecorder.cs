@@ -110,6 +110,27 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
     public ValueTask FlushAsync(CancellationToken cancellationToken = default)
         => _store.FlushAsync(cancellationToken);
 
+    /// <summary>
+    /// Opens an agent-step trace. The step itself is recorded as a request whose segments are the durations of
+    /// the children it contains, so a turn that spent its time in a tool is visible at the turn level too.
+    /// </summary>
+    /// <param name="info">The step's request information.</param>
+    /// <returns>A trace to open children and tool steps in, or null when collection is disabled.</returns>
+    public IRunesvanerOperationTrace? StartOperation(RunesvanerRequestInfo info)
+    {
+        var scope = StartRequest(info);
+        if (scope is NoOpRequest)
+        {
+            // Sampling or a disabled recorder folded the step away; a trace over it would emit child records
+            // with a parent that was never written.
+            return null;
+        }
+
+        // The step publishes itself as the ambient parent, so calls made inside it inherit the link even where
+        // no adapter wraps them - which is the difference from an inline scope.
+        return RunesvanerOperationTrace.Open(this, scope);
+    }
+
     private static string RequestId() => Guid.NewGuid().ToString("N");
 
     /// <summary>
@@ -354,6 +375,13 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
             var cost = CalculateCost(result.ResponseModel, usage);
             var (keep, weight) = EvaluateTailSampling(result, cost);
 
+            // An open agent step gets this request's duration mirrored onto it. This happens before the tail
+            // decision on purpose: dropping the child's record does not make the time it took unreal, and a
+            // step whose waterfall is missing that time would attribute it to nothing. The mirrored step uses
+            // the ambient parent rather than the record's own parent field, because what matters here is where
+            // in the call tree the work physically happened.
+            RunesvanerRequestContext.MirrorToActiveParent(_info.Operation, _startTimestamp, result.DurationUs);
+
             if (!keep)
             {
                 return;
@@ -384,7 +412,8 @@ public sealed class RunesvanerRecorder : IRunesvanerRecorder
                 string.IsNullOrEmpty(_options.Environment) ? null : _options.Environment,
                 IdentityHash(RunesvanerAttributionKeys.Tenant),
                 IdentityHash(RunesvanerAttributionKeys.UserId),
-                _trace);
+                _trace,
+                _info.ParentRequestId ?? RunesvanerRequestContext.ActiveParentRequestId);
 
             try
             {

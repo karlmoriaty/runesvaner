@@ -274,6 +274,41 @@ public sealed class OpenTelemetryExporterTests
         return null;
     }
 
+    [Fact]
+    public async Task Export_LinkedRecordCarriesTheParentRequestIdTag()
+    {
+        var sourceName = $"Runesvaner.Test.{Guid.NewGuid():N}";
+        Activity? captured = null;
+
+        using var activityListener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == sourceName,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = activity => captured = activity,
+        };
+        ActivitySource.AddActivityListener(activityListener);
+
+        await using var exporter = new RunesvanerOpenTelemetryExporter(
+            new ActivitySource(sourceName),
+            new Meter(sourceName));
+
+        exporter.Export(Record("Ok", null, null) with { ParentRequestId = "step-1" });
+
+        Assert.NotNull(captured);
+
+        // The link goes out as a span attribute. It is never a metric label: request identifiers are unbounded
+        // (docs/06-observability-model.md §9.2).
+        Assert.Equal("step-1", captured!.GetTagItem("runesvaner.parent_request_id"));
+
+        captured = null;
+        exporter.Export(Record("Ok", null, null));
+
+        // An ordinary call has no parent, and the tag is absent rather than empty, so a backend cannot read a
+        // blank string as a link to a step that does not exist.
+        Assert.NotNull(captured);
+        Assert.DoesNotContain(captured!.TagObjects, tag => tag.Key == "runesvaner.parent_request_id");
+    }
+
     private static RunesvanerRequestRecord Record(string status, RunesvanerSegment[]? segments, long? cached) => new(
         "runesvaner.request.v1",
         Guid.NewGuid().ToString("N"),

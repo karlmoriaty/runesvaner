@@ -21,6 +21,9 @@ public enum RunesvanerOperation
     /// <summary>Reranking.</summary>
     Rerank,
 
+    /// <summary>An agent turn that contains model calls, tool invocations, and retrievals.</summary>
+    Agent,
+
     /// <summary>Operation is not known.</summary>
     Unknown
 }
@@ -74,7 +77,13 @@ public enum SegmentKind
     Unaccounted,
 
     /// <summary>Parallel overlap between segments.</summary>
-    Overlap
+    Overlap,
+
+    /// <summary>
+    /// Reranking stage inside a retrieval. Recorded only when a step is timed; an unmeasured rerank is
+    /// omitted rather than reported as zero, per docs/06-observability-model.md §5.2.
+    /// </summary>
+    Rerank
 }
 
 /// <summary>How a segment duration was obtained.</summary>
@@ -134,7 +143,8 @@ public readonly record struct RunesvanerRequestInfo(
     string? Provider,
     string? RequestModel,
     string? Endpoint,
-    IReadOnlyDictionary<string, string>? Tags = null);
+    IReadOnlyDictionary<string, string>? Tags = null,
+    string? ParentRequestId = null);
 
 /// <summary>One measured interval inside a request.</summary>
 public readonly record struct RunesvanerSegment(

@@ -11,6 +11,18 @@ public interface IRunesvanerRecorder
 
     /// <summary>Flushes pending records to the underlying store.</summary>
     ValueTask FlushAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Starts an agent-step trace: a parent record whose children remain separate, linked records.
+    /// </summary>
+    /// <remarks>
+    /// Unlike <see cref="StartRequest"/>, the returned object is a container: calls it opens are recorded as
+    /// their own records with <see cref="RunesvanerRequestInfo.ParentRequestId"/> set, which is what an agent
+    /// loop needs - an inline scope folds its children away, so a slow tool inside a turn is invisible.
+    /// Implementations that cannot separate a step from a call return null, and callers fall back to
+    /// <see cref="StartRequest"/>.
+    /// </remarks>
+    IRunesvanerOperationTrace? StartOperation(RunesvanerRequestInfo info) => null;
 }
 
 /// <summary>A single in-flight request being recorded.</summary>

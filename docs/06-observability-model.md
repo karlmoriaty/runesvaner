@@ -56,7 +56,7 @@
 | `runesvaner.request_id` | string (ULID) | Request identifier |
 | `trace_id` | string (W3C 32 hex) | Aligned with OTel (implemented: captured from `Activity.Current`, stored lowercase on the record, indexed in SQLite, and propagated downstream by `RunesvanerHttpHandler` via `traceparent`) |
 | `span_id` | string (W3C 16 hex) | Aligned with OTel |
-| `runesvaner.parent_request_id` | string | Agent/tool nesting |
+| `runesvaner.parent_request_id` | string | Agent/tool nesting (implemented: set by `IRunesvanerOperationTrace`, which links a step's children and mirrors their durations onto the step as segments; inherited from the ambient scope when started without one, stored in its own SQLite column, and published as a span attribute only) |
 | `runesvaner.attempt` | int | Starts at 1 |
 | `runesvaner.schema` | string | For example `runesvaner.event.v1` |
 
@@ -269,7 +269,7 @@ Meter: `Runesvaner.AI`
 | `runesvaner.ai.retries` | Counter | `{retry}` | provider, model, error.type |
 | `runesvaner.ai.cache.hits` | Counter | `{hit}` | operation, provider, model, status (implemented: one per record whose cached input tokens were greater than zero, so the rate is comparable with `runesvaner.ai.requests`) |
 | `runesvaner.ai.vector.search.duration` | Histogram | `s` | operation, provider, model, status (implemented: recorded from each `vector_search` segment; the collection name stays a span attribute because it is high cardinality) |
-| `runesvaner.ai.tool.duration` | Histogram | `s` | operation, provider, model, status (implemented: recorded from each `tool` segment; `tool.name` is not emitted until adapters populate a bounded name, see the issue queue) |
+| `runesvaner.ai.tool.duration` | Histogram | `s` | operation, provider, model, status (implemented: recorded from each `tool` segment, which an agent step now produces through `IRunesvanerOperationTrace.StartTool`; names are recorded as tags on the step, never as a label, because tool names are arbitrary application strings - see §9.2) |
 | `runesvaner.collector.queue.length` | ObservableGauge | `{item}` | — (implemented: created only when a `RunesvanerSelfMonitor` is attached, so an unwired pipeline publishes nothing) |
 | `runesvaner.collector.dropped` | Counter | `{event}` | reason |
 | `runesvaner.collector.write.duration` | Histogram | `s` | store (implemented; renamed from the planned `flush.duration`, because what is measured is the latency of one record reaching a store — flushing is a no-op for the JSONL and SQLite stores and a bounded drain for the background writer, so the old name promised a quantity that does not exist) |
@@ -297,7 +297,7 @@ test asserts they never reach a measurement):
 - `error.message`
 - Raw URLs, prompt text
 
-Allowed: `provider`, `model`, `operation`, `status`, `error.type`, `token.type`, `tool.name` (if cardinality is controllable).
+Allowed: `provider`, `model`, `operation`, `status`, `error.type`, `token.type`, `tool.name` (if cardinality is controllable; in practice adapters record tool names as tags, so the label stays unpopulated unless an application opts in).
 
 ---
 
@@ -346,8 +346,9 @@ Risks:
 - GenAI semconv is still Development; fields may be renamed.
 - Exemplars cannot be enabled with the pinned OpenTelemetry version (no exemplar filter is exposed), so a
   metric-to-trace link is not available yet even though metrics are recorded inside the activity scope.
-- `runesvaner.ai.tool.duration` carries no `tool.name` label until adapters record a bounded tool name; an
-  unbounded name would violate §9.2.
+- `runesvaner.ai.tool.duration` carries no `tool.name` label. Tool names are recorded as tags on the step
+  (`tool.names`, `tool.requested.names`), which keeps the histogram's cardinality bounded while a span or a
+  Studio request still shows which tool was slow.
 - The mapping table is frozen at M1; every semconv upgrade requires a compatibility review.
 - Do not disguise Runesvaner extension fields as standard fields.
 

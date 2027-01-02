@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
 using Microsoft.Extensions.AI;
@@ -120,6 +121,13 @@ public sealed class RunesvanerChatClient : IChatClient
                 false,
                 SegmentMeasurement.Stopwatch));
 
+            // A tool-calling agent used to look like one anonymous chat call. What was offered, what the
+            // model asked for, and which results came back failed is evidence the response itself carries.
+            RecordToolEvidence(
+                request,
+                options,
+                CollectToolCalls(null, response.Messages.SelectMany(message => message.Contents)));
+
             request.Complete(new RunesvanerRequestResult(RequestStatus.Ok, Microseconds(elapsed), null, ResponseModel: response.ModelId));
             return response;
         }
@@ -194,6 +202,7 @@ public sealed class RunesvanerChatClient : IChatClient
         var textTimestamps = new List<long>(16);
         UsageDetails? usage = null;
         string? finishReason = null;
+        List<AIContent>? toolCalls = null;
 
         await using var enumerator = _inner
             .GetStreamingResponseAsync(requestMessages, options, cancellationToken)
@@ -216,6 +225,7 @@ public sealed class RunesvanerChatClient : IChatClient
             {
                 RecordUsage(request, usage, prompt, responseBuilder);
                 RecordCapture(request, prompt, responseBuilder);
+                RecordToolEvidence(request, options, toolCalls);
                 request.Complete(new RunesvanerRequestResult(
                     RequestStatus.Cancelled,
                     Microseconds(Stopwatch.GetElapsedTime(started)),
@@ -234,6 +244,7 @@ public sealed class RunesvanerChatClient : IChatClient
             {
                 RecordUsage(request, usage, prompt, responseBuilder);
                 RecordCapture(request, prompt, responseBuilder);
+                RecordToolEvidence(request, options, toolCalls);
                 request.Complete(new RunesvanerRequestResult(
                     RequestStatus.Error,
                     Microseconds(Stopwatch.GetElapsedTime(started)),
@@ -283,11 +294,14 @@ public sealed class RunesvanerChatClient : IChatClient
                 }
             }
 
+            toolCalls = CollectToolCalls(toolCalls, update.Contents);
+
             yield return update;
         }
 
         RecordUsage(request, usage, prompt, responseBuilder);
         RecordCapture(request, prompt, responseBuilder);
+        RecordToolEvidence(request, options, toolCalls);
         request.Complete(new RunesvanerRequestResult(
             RequestStatus.Ok,
             Microseconds(Stopwatch.GetElapsedTime(started)),
@@ -310,6 +324,129 @@ public sealed class RunesvanerChatClient : IChatClient
     /// <summary>Disposes the inner client.</summary>
     public void Dispose()
         => _inner.Dispose();
+
+    /// <summary>
+    /// Collects the function calls a response asked for and the results the application handed back, in one
+    /// ordered list so a result can be matched against the call that produced it.
+    /// </summary>
+    private static List<AIContent>? CollectToolCalls(List<AIContent>? calls, IEnumerable<AIContent> contents)
+    {
+        foreach (var content in contents)
+        {
+            // InformationalOnly marks content the provider echoed for context rather than a call the
+            // application is expected to run, so it is not counted as work asked for.
+            if (content is FunctionCallContent { InformationalOnly: false } or FunctionResultContent)
+            {
+                (calls ??= []).Add(content);
+            }
+        }
+
+        return calls;
+    }
+
+    private static void RecordToolEvidence(
+        IRunesvanerRequest request,
+        ChatOptions? options,
+        List<AIContent>? calls)
+    {
+        // All of these are tags rather than metric labels: their cardinality is set by the application's tool
+        // registry, which this library does not bound (docs/06-observability-model.md §9.2). Tool names
+        // identify application code rather than prompt text, so they are recorded even when text capture is
+        // off - otherwise a tool-calling agent looks like one anonymous chat call.
+        if (options?.Tools is { Count: > 0 } offered)
+        {
+            request.RecordTagIfSupported(
+                "tool.available.count",
+                offered.Count.ToString(CultureInfo.InvariantCulture));
+            request.RecordTagIfSupported("tool.available.names", TagNames(offered.Select(tool => tool.Name)));
+        }
+
+        if (options?.ToolMode is { } mode)
+        {
+            request.RecordTagIfSupported("tool.mode", ToolModeName(mode));
+        }
+
+        if (options?.AllowMultipleToolCalls is { } multiple)
+        {
+            request.RecordTagIfSupported("tool.multiple", multiple ? "allowed" : "single");
+        }
+
+        if (options?.ResponseFormat is { } format)
+        {
+            request.RecordTagIfSupported("response.format", ResponseFormatName(format));
+        }
+
+        if (!string.IsNullOrEmpty(options?.ConversationId))
+        {
+            // A provider-side conversation is a correlation identifier, not prompt content, and it is what
+            // explains a multi-turn request's input-token growth.
+            request.RecordTagIfSupported("conversation.id", options!.ConversationId!);
+        }
+
+        if (calls is not { Count: > 0 })
+        {
+            return;
+        }
+
+        var requested = calls.OfType<FunctionCallContent>().ToArray();
+        var results = calls.OfType<FunctionResultContent>().ToArray();
+
+        request.RecordTagIfSupported(
+            "tool.requested.count",
+            requested.Length.ToString(CultureInfo.InvariantCulture));
+        request.RecordTagIfSupported("tool.requested.names", TagNames(requested.Select(call => call.Name)));
+
+        if (results.Length > 0)
+        {
+            // Only the outcome counts are recorded, never the result payload, which is application data.
+            request.RecordTagIfSupported(
+                "tool.result.count",
+                results.Length.ToString(CultureInfo.InvariantCulture));
+
+            var failed = results.Count(result => result.Exception is not null);
+            if (failed > 0)
+            {
+                request.RecordTagIfSupported(
+                    "tool.failed.count",
+                    failed.ToString(CultureInfo.InvariantCulture));
+            }
+        }
+    }
+
+    private static string TagNames(IEnumerable<string?> values)
+        => string.Join(
+            ',',
+            values.Where(value => !string.IsNullOrEmpty(value)).Distinct(StringComparer.Ordinal));
+
+    private static string ToolModeName(ChatToolMode mode)
+    {
+        if (ReferenceEquals(mode, ChatToolMode.None))
+        {
+            return "none";
+        }
+
+        if (ReferenceEquals(mode, ChatToolMode.RequireAny))
+        {
+            return "required";
+        }
+
+        return "auto";
+    }
+
+    private static string ResponseFormatName(ChatResponseFormat format)
+    {
+        if (format is ChatResponseFormatJson)
+        {
+            return "json";
+        }
+
+        if (ReferenceEquals(format, ChatResponseFormat.Text))
+        {
+            return "text";
+        }
+
+        return "other";
+    }
 
     private static IReadOnlyList<ChatMessage> Materialize(IEnumerable<ChatMessage> messages)
         => messages as IReadOnlyList<ChatMessage> ?? messages.ToList();
