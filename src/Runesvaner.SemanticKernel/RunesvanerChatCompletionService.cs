@@ -78,9 +78,15 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
             defaults["history.messages"] = chatHistory.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
 
-        // PromptExecutionSettings.ExtensionData is typed with non-null values, so per-call attribution
-        // for Semantic Kernel comes from the decorator configuration instead.
-        var attribution = RunesvanerAttribution.Resolve(_provider, _endpoint, defaults);
+        // A kernel configured per-call ExtensionData used to record nothing from it: the decorator took its
+        // attribution from the constructor alone, because the bag's value annotation differs from the one
+        // Resolve accepts and no overload can distinguish the two. ResolveExtensionData now reads it under the
+        // same rules, so a function-level runesvaner.feature is a feature tag instead of a silent gap.
+        var attribution = RunesvanerAttribution.ResolveExtensionData(
+            _provider,
+            _endpoint,
+            defaults,
+            executionSettings?.ExtensionData);
 
         return new RunesvanerRequestInfo(
             RunesvanerOperation.Chat,
