@@ -9,6 +9,12 @@ namespace Runesvaner;
 /// </remarks>
 public sealed record RunesvanerQueryFilter
 {
+    /// <summary>
+    /// A <see cref="Limit"/> value meaning "no cap". Helpers that assemble multiple reads use it because an
+    /// ordinary limit means "at most this many records in one read".
+    /// </summary>
+    public const int Unbounded = int.MaxValue;
+
     /// <summary>Gets the session to restrict reads to; null or empty reads every session.</summary>
     public string? SessionId { get; init; }
 
@@ -54,7 +60,10 @@ public sealed record RunesvanerQueryFilter
     /// <summary>Gets the identifier of the last record of the previous page.</summary>
     public string? AfterRequestId { get; init; }
 
-    /// <summary>Gets the maximum number of records to return; values below one return one record.</summary>
+    /// <summary>
+    /// Gets the maximum number of records to return from one read; values below one return one record.
+    /// Use <see cref="Unbounded"/> to ask for every match.
+    /// </summary>
     public int Limit { get; init; } = 100;
 
     /// <summary>Applies the filter, ordering, and cursor to records already held in memory.</summary>

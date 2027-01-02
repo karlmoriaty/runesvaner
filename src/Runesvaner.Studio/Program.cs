@@ -41,12 +41,13 @@ var dataPath = string.IsNullOrWhiteSpace(configuredDataPath)
     ? FindDataDirectory()
     : configuredDataPath;
 
-var databasePath = Path.Combine(dataPath, "runesvaner.db");
+var databasePath = Path.Combine(dataPath, RunesvanerCaptureSources.DatabaseFileName);
 var usedSqliteFallback = false;
 IDisposable? ownedQueryStore = null;
 IRunesvanerQueryStore queryStore;
 
-if (File.Exists(databasePath))
+// One resolver for Studio and the CLI, so the two cannot disagree about what a directory holds.
+if (RunesvanerCaptureSources.HasSqliteDatabase(dataPath))
 {
     try
     {
@@ -119,13 +120,25 @@ app.MapGet("/api/health", () => Results.Ok(new
     version = ApplicationVersion(),
     records = "no-original-text-unless-captured",
     storage = queryStore.GetType().Name,
+    capture = RunesvanerCaptureSources.Describe(dataPath),
     sqliteFallback = usedSqliteFallback,
+
+    // What the attached store really honours. A custom store that ignores a predicate would otherwise show
+    // up as a quietly wrong subset in the UI.
+    capabilities = queryStore.Capabilities().ToString(),
 }));
 
 app.MapGet("/api/costs", async (CancellationToken cancellationToken) =>
 {
-    var records = await queryStore.ReadRequestsAsync(null, int.MaxValue, cancellationToken);
-    return Results.Ok(RunesvanerCostAggregator.Aggregate(records));
+    // A cost summary needs the whole capture, but it must not require holding the whole capture: records are
+    // folded as they arrive, and a store that cannot stream is paged instead of asked for every row at once.
+    var summaries = await RunesvanerCostAggregator.AggregateAsync(
+        queryStore.ReadAllMatchingAsync(
+            new RunesvanerQueryFilter { Limit = RunesvanerQueryFilter.Unbounded },
+            cancellationToken),
+        cancellationToken);
+
+    return Results.Ok(summaries);
 });
 
 app.MapGet("/api/sessions", async (CancellationToken cancellationToken) =>

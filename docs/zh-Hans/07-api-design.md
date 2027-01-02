@@ -350,6 +350,57 @@
 
 SQLite 实现两者（默认）；JSONL 实现写入与导入（回退/交换）。Studio 依赖 `IRunesvanerQueryStore`。
 
+已提供的扩展面（0.3）——存储是**注入**的，而不仅是选择：
+
+```csharp
+RunesvanerOptions.StoreFactory        // Func<IServiceProvider, IRunesvanerStore>?
+RunesvanerOptions.QueryStoreFactory   // Func<IServiceProvider, IRunesvanerQueryStore>?
+
+[Flags]
+public enum RunesvanerQueryCapabilities
+{
+    None, Filtering, KeysetPaging, StoragePushdown, Streaming, CostFiltering,
+}
+
+public interface IRunesvanerCapabilityAwareQueryStore
+{
+    RunesvanerQueryCapabilities Capabilities { get; }
+}
+
+public interface IRunesvanerStreamingQueryStore
+{
+    IAsyncEnumerable<RunesvanerRequestRecord> ReadRequestsStreamingAsync(
+        RunesvanerQueryFilter filter,
+        CancellationToken cancellationToken = default);
+}
+
+public static class RunesvanerQueryStores
+{
+    public static RunesvanerQueryCapabilities Capabilities(this IRunesvanerQueryStore store);
+    public static IAsyncEnumerable<RunesvanerRequestRecord> ReadAllMatchingAsync(
+        this IRunesvanerQueryStore store,
+        RunesvanerQueryFilter filter,
+        CancellationToken cancellationToken = default);
+}
+
+public static class RunesvanerCaptureSources
+{
+    public const string DatabaseFileName;      // "runesvaner.db"
+    public static bool HasSqliteDatabase(string dataPath);
+    public static string Describe(string dataPath);            // "sqlite" | "jsonl"
+    public static IRunesvanerQueryStore Open(string dataPath);
+    public static IReadOnlyList<RunesvanerRequestRecord> ReadAll(string dataPath);
+}
+```
+
+规则：
+
+- 未声明能力的存储只被假定支持**过滤**。分页与流式一律不做假定：对忽略游标的存储继续翻页会反复取回同一页，并静默截断结果。
+- `RunesvanerQueryFilter.Unbounded` 是显式的"不设上限"；普通 `Limit` 仍表示"单次读取最多这么多条"，小于一的值表示一条。
+- `StoreFactory` 取代 `StorageMode` 分支。工厂提供的存储仍在后台写入器之后，除非 `EnableBackgroundWriter` 为 false；释放仍由组合根负责。
+- 当 `StoreFactory` 返回的存储不能查询且未设置 `QueryStoreFactory` 时，`AddRunesvaner` 抛出异常，而不是回退到去读另一份捕获的文件读取器。
+- `RunesvanerCaptureSources` 是 Studio 与 CLI 共用的唯一判定规则，决定数据目录是 SQLite 数据库还是 JSONL。
+
 ---
 
 ## 7. 价格表扩展

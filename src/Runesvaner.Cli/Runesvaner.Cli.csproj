@@ -3,6 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Runesvaner\Runesvaner.csproj" />
     <ProjectReference Include="..\Runesvaner.Storage.Jsonl\Runesvaner.Storage.Jsonl.csproj" />
+    <ProjectReference Include="..\Runesvaner.Storage.Sqlite\Runesvaner.Storage.Sqlite.csproj" />
   </ItemGroup>
 
   <PropertyGroup>
