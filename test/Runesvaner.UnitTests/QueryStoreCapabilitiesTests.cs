@@ -190,6 +190,47 @@ public sealed class QueryStoreCapabilitiesTests
     }
 
     [Fact]
+    public async Task ReadAllMatchingAsyncReturnsEveryRecordFromStreamingStores()
+    {
+        // Regression: the streaming path used to zero the limit, which QueryFilter.Apply reads as "one
+        // record". Studio's /api/costs then summarised a single record while the rest of the page showed all.
+        var directory = CreateDirectory("readall-stream");
+        var started = new DateTimeOffset(2026, 11, 28, 12, 0, 0, TimeSpan.Zero);
+
+        try
+        {
+            var jsonlStore = new JsonlRunesvanerStore(directory);
+            var jsonl = new JsonlRunesvanerQueryStore(directory);
+            var memory = new InMemoryRunesvanerStore();
+
+            foreach (var (id, amount) in new[] { ("a", 0.1m), ("b", 0.2m), ("c", 0.3m) })
+            {
+                var record = RecordCosted(id, amount, started);
+                await jsonlStore.WriteAsync(record, TestContext.Current.CancellationToken);
+                await memory.WriteAsync(record, TestContext.Current.CancellationToken);
+            }
+
+            foreach (IRunesvanerQueryStore store in new IRunesvanerQueryStore[] { jsonl, memory })
+            {
+                var ids = new List<string>();
+
+                await foreach (var record in store.ReadAllMatchingAsync(
+                                   new RunesvanerQueryFilter { Limit = 1 },
+                                   TestContext.Current.CancellationToken))
+                {
+                    ids.Add(record.RequestId);
+                }
+
+                Assert.Equal(3, ids.Count);
+            }
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task AggregateAsyncMatchesTheBatchAggregatorOnStreamsOfAnyShape()
     {
         var started = new DateTimeOffset(2026, 11, 28, 12, 0, 0, TimeSpan.Zero);

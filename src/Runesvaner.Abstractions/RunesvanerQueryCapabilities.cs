@@ -87,7 +87,14 @@ public static class RunesvanerQueryStores
 
         return store is IRunesvanerStreamingQueryStore streaming
             ? streaming.ReadRequestsStreamingAsync(
-                filter with { Limit = 0, AfterStartedAtUtc = null, AfterRequestId = null },
+                // Unbounded, not zero: a limit below one means "one record" to QueryFilter.Apply, which made
+                // streaming JSONL/in-memory stores hand back a single record for full-capture aggregates.
+                filter with
+                {
+                    Limit = RunesvanerQueryFilter.Unbounded,
+                    AfterStartedAtUtc = null,
+                    AfterRequestId = null,
+                },
                 cancellationToken)
             : PageThroughAsync(store, filter, cancellationToken);
     }
