@@ -198,3 +198,19 @@ jobs:
 
       - name: Build site
         run: npm run build --prefix docs-site
+
+  api-baseline:
+    name: api-baseline (ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Check public API baseline
+        run: dotnet run --project tools/Runesvaner.PublicApiBaseline/Runesvaner.PublicApiBaseline.csproj -c Release -- --check api

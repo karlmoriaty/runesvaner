@@ -30,6 +30,9 @@ jobs:
       - name: Test
         run: dotnet test Runesvaner.sln -c Release --no-build
 
+      - name: Check public API baseline
+        run: dotnet run --project tools/Runesvaner.PublicApiBaseline/Runesvaner.PublicApiBaseline.csproj -c Release -- --check api
+
       - name: Pack
         run: dotnet pack Runesvaner.sln -c Release --no-build -o artifacts/packages
 
