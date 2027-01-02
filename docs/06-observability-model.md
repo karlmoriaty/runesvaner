@@ -281,6 +281,26 @@ Allowed: `provider`, `model`, `operation`, `status`, `error.type`, `token.type`,
 
 ---
 
+### 9.3 OTLP endpoint routing
+
+`RunesvanerOpenTelemetryExporter.Create()` registers a trace and a metric exporter. With
+`OtlpExportProtocol.HttpProtobuf` the OTLP exporter uses the configured path verbatim, so the two
+signals cannot share one URL. The configured endpoint is resolved per signal:
+
+| Configured `Endpoint` | Traces are posted to | Metrics are posted to |
+| --- | --- | --- |
+| `http://col:4318` | `/v1/traces` | `/v1/metrics` |
+| `http://col:4318/v1/traces` | `/v1/traces` | `/v1/metrics` |
+| `http://col:4318/otlp/v1/metrics` | `/otlp/v1/traces` | `/otlp/v1/metrics` |
+| `http://col:4318/gateway` | `/gateway` for both (explicit rewrite) | |
+
+gRPC endpoints keep their path untouched, because gRPC carries the signal in the service method.
+
+Ambient `OTEL_*` variables still apply: a host that sets `OTEL_TRACES_SAMPLER=always_off` drops
+Runesvaner spans before they reach the exporter. Respect for that setting is deliberate, so an
+operator can turn collection off globally; callers that must emit regardless should pass their own
+`ActivitySource` to the exporter constructor. End-to-end tests pin the sampler for this reason.
+
 ## 10. Mapping to OTel GenAI
 
 | Runesvaner | OTel GenAI (Development) | Notes |

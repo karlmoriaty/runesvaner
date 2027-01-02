@@ -1,8 +1,15 @@
+using System.Net;
+using System.Reflection;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json.Serialization;
 using Runesvaner;
 using Runesvaner.Storage.Jsonl;
 using Runesvaner.Storage.Sqlite;
+
+const int MaxParameterLength = 128;
+const int DefaultPageSize = 100;
+const int MaxPageSize = 1000;
 
 var webRoot = Path.Combine(AppContext.BaseDirectory, "wwwroot");
 Directory.CreateDirectory(webRoot);
@@ -21,26 +28,41 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 
 var app = builder.Build();
 
-var token = builder.Configuration["Studio:Token"]
-    ?? Environment.GetEnvironmentVariable("RUNESVANER_STUDIO_TOKEN")
-    ?? Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+// An empty override must not disable authentication; docs/09-security-privacy.md §4.2.
+var configuredToken = builder.Configuration["Studio:Token"]
+    ?? Environment.GetEnvironmentVariable("RUNESVANER_STUDIO_TOKEN");
+var token = string.IsNullOrWhiteSpace(configuredToken)
+    ? Convert.ToHexString(RandomNumberGenerator.GetBytes(32))
+    : configuredToken;
 
-var dataPath = builder.Configuration["Studio:DataPath"]
-    ?? Environment.GetEnvironmentVariable("RUNESVANER_DATA_PATH")
-    ?? FindDataDirectory();
+var configuredDataPath = builder.Configuration["Studio:DataPath"]
+    ?? Environment.GetEnvironmentVariable("RUNESVANER_DATA_PATH");
+var dataPath = string.IsNullOrWhiteSpace(configuredDataPath)
+    ? FindDataDirectory()
+    : configuredDataPath;
 
 var databasePath = Path.Combine(dataPath, "runesvaner.db");
+var usedSqliteFallback = false;
+IDisposable? ownedQueryStore = null;
 IRunesvanerQueryStore queryStore;
 
 if (File.Exists(databasePath))
 {
     try
     {
-        queryStore = new SqliteRunesvanerStore(databasePath);
+        var sqliteStore = new SqliteRunesvanerStore(databasePath);
+        ownedQueryStore = sqliteStore;
+        queryStore = sqliteStore;
     }
-    catch (Exception)
+    catch (Exception exception)
     {
+        // A corrupt or locked database must still be browsable through the interchange files.
+        app.Logger.LogWarning(
+            exception,
+            "SQLite unavailable at {DatabasePath}; reading JSONL instead.",
+            databasePath);
         queryStore = new JsonlRunesvanerQueryStore(dataPath);
+        usedSqliteFallback = true;
     }
 }
 else
@@ -48,25 +70,44 @@ else
     queryStore = new JsonlRunesvanerQueryStore(dataPath);
 }
 
+if (ownedQueryStore is not null)
+{
+    app.Lifetime.ApplicationStopping.Register(ownedQueryStore.Dispose);
+}
+
 app.Use(async (context, next) =>
 {
-    var host = context.Request.Host.Host;
-    if (!string.Equals(host, "127.0.0.1", StringComparison.OrdinalIgnoreCase) &&
-        !string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase))
+    var response = context.Response;
+
+    // docs/09-security-privacy.md §4.3: the page renders captured text, so lock the browser
+    // down and never answer a cross-origin read.
+    response.Headers.XContentTypeOptions = "nosniff";
+    response.Headers.XFrameOptions = "DENY";
+    response.Headers["Referrer-Policy"] = "no-referrer";
+    response.Headers.ContentSecurityPolicy =
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        + "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'";
+
+    if (!IsLoopbackRemote(context) || !IsAllowedHost(context.Request.Host))
     {
-        context.Response.StatusCode = StatusCodes.Status400BadRequest;
-        await context.Response.WriteAsync("Invalid Host header.");
+        response.StatusCode = StatusCodes.Status400BadRequest;
+        await response.WriteAsync("Invalid Host header.");
         return;
     }
 
-    if (context.Request.Path.StartsWithSegments("/api"))
+    if (!IsSameOrigin(context.Request.Headers.Origin.ToString()))
     {
-        var authorization = context.Request.Headers.Authorization.ToString();
-        if (!string.Equals(authorization, $"Bearer {token}", StringComparison.Ordinal))
-        {
-            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-            return;
-        }
+        response.StatusCode = StatusCodes.Status403Forbidden;
+        await response.WriteAsync("Cross-origin request rejected.");
+        return;
+    }
+
+    if (context.Request.Path.StartsWithSegments("/api") &&
+        !TokenMatches(context.Request.Headers.Authorization.ToString(), token))
+    {
+        response.StatusCode = StatusCodes.Status401Unauthorized;
+        response.Headers.WWWAuthenticate = "Bearer";
+        return;
     }
 
     await next();
@@ -75,9 +116,10 @@ app.Use(async (context, next) =>
 app.MapGet("/api/health", () => Results.Ok(new
 {
     status = "ok",
-    version = "0.1.0",
-    dataPath = Path.GetFullPath(dataPath),
-    storage = queryStore.GetType().Name
+    version = ApplicationVersion(),
+    records = "no-original-text-unless-captured",
+    storage = queryStore.GetType().Name,
+    sqliteFallback = usedSqliteFallback,
 }));
 
 app.MapGet("/api/costs", async (CancellationToken cancellationToken) =>
@@ -94,41 +136,29 @@ app.MapGet("/api/requests", async (
     string? session,
     string? status,
     string? model,
+    string? provider,
     DateTimeOffset? from,
     DateTimeOffset? to,
+    DateTimeOffset? afterStartedAt,
+    string? afterId,
     CancellationToken cancellationToken) =>
 {
-    var take = Math.Clamp(limit ?? 100, 1, 500);
-    var records = await queryStore.ReadRequestsAsync(session, int.MaxValue, cancellationToken);
-
-    IEnumerable<RunesvanerRequestRecord> filtered = records;
-
-    if (!string.IsNullOrWhiteSpace(status))
+    var filter = new RunesvanerQueryFilter
     {
-        filtered = filtered.Where(record =>
-            string.Equals(record.Status, status, StringComparison.OrdinalIgnoreCase));
-    }
+        Limit = Math.Clamp(limit ?? DefaultPageSize, 1, MaxPageSize),
+        SessionId = Bounded(session),
+        Status = Bounded(status),
+        Model = Bounded(model),
+        Provider = Bounded(provider),
+        FromUtc = from,
+        ToUtc = to,
+        AfterStartedAtUtc = afterStartedAt,
+        AfterRequestId = Bounded(afterId),
+    };
 
-    if (!string.IsNullOrWhiteSpace(model))
-    {
-        filtered = filtered.Where(record =>
-            string.Equals(
-                record.RequestModel ?? record.ResponseModel,
-                model,
-                StringComparison.OrdinalIgnoreCase));
-    }
+    var records = await queryStore.ReadRequestsAsync(filter, cancellationToken);
 
-    if (from is not null)
-    {
-        filtered = filtered.Where(record => record.StartedAtUtc >= from);
-    }
-
-    if (to is not null)
-    {
-        filtered = filtered.Where(record => record.StartedAtUtc <= to);
-    }
-
-    var summaries = filtered.Take(take).Select(record => new
+    var summaries = records.Select(record => new
     {
         record.RequestId,
         record.SessionId,
@@ -180,6 +210,61 @@ static string FindDataDirectory()
     }
 
     return Path.Combine(Directory.GetCurrentDirectory(), ".runesvaner");
+}
+
+static string ApplicationVersion()
+    => typeof(Program).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()
+        ?.InformationalVersion.Split('+')[0] ?? "0.0.0";
+
+static string? Bounded(string? value)
+    => string.IsNullOrWhiteSpace(value) || value.Length > MaxParameterLength ? null : value;
+
+static bool IsLoopbackRemote(HttpContext context)
+{
+    var remote = context.Connection.RemoteIpAddress;
+
+    // TestServer hosts leave the address unset; a real socket must be loopback.
+    return remote is null || IPAddress.IsLoopback(remote);
+}
+
+static bool IsAllowedHost(HostString host)
+    => string.Equals(host.Host, "127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(host.Host, "localhost", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(host.Host, "::1", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(host.Host, "[::1]", StringComparison.OrdinalIgnoreCase);
+
+static bool IsSameOrigin(string origin)
+{
+    if (string.IsNullOrEmpty(origin))
+    {
+        return true;
+    }
+
+    return Uri.TryCreate(origin, UriKind.Absolute, out var uri) &&
+        (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) &&
+        IsAllowedHost(new HostString(uri.Host));
+}
+
+static bool TokenMatches(string authorization, string expected)
+{
+    const string Prefix = "Bearer ";
+    if (!authorization.StartsWith(Prefix, StringComparison.Ordinal))
+    {
+        return false;
+    }
+
+    var supplied = Encoding.UTF8.GetBytes(authorization[Prefix.Length..]);
+    var secret = Encoding.UTF8.GetBytes(expected);
+    try
+    {
+        return CryptographicOperations.FixedTimeEquals(supplied, secret);
+    }
+    finally
+    {
+        CryptographicOperations.ZeroMemory(supplied);
+        CryptographicOperations.ZeroMemory(secret);
+    }
 }
 
 public partial class Program;

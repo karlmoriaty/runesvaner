@@ -14,6 +14,9 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
     /// <summary>The ActivitySource and Meter name used by the exporter.</summary>
     public const string SourceName = "Runesvaner.AI";
 
+    private const string TracesPath = "/v1/traces";
+    private const string MetricsPath = "/v1/metrics";
+
     private readonly TracerProvider? _tracerProvider;
     private readonly MeterProvider? _meterProvider;
     private readonly ActivitySource _activitySource;
@@ -54,12 +57,15 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
 
         var resource = ResourceBuilder.CreateDefault().AddService(options.ServiceName);
 
+        var tracesEndpoint = ResolveEndpoint(options.Endpoint, TracesPath, options.Protocol);
+        var metricsEndpoint = ResolveEndpoint(options.Endpoint, MetricsPath, options.Protocol);
+
         var tracerProvider = Sdk.CreateTracerProviderBuilder()
             .SetResourceBuilder(resource)
             .AddSource(SourceName)
             .AddOtlpExporter(otlp =>
             {
-                otlp.Endpoint = options.Endpoint;
+                otlp.Endpoint = tracesEndpoint;
                 otlp.Protocol = options.Protocol;
             })
             .Build()
@@ -70,7 +76,7 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
             .AddMeter(SourceName)
             .AddOtlpExporter(otlp =>
             {
-                otlp.Endpoint = options.Endpoint;
+                otlp.Endpoint = metricsEndpoint;
                 otlp.Protocol = options.Protocol;
             })
             .Build()
@@ -78,6 +84,46 @@ public sealed class RunesvanerOpenTelemetryExporter : IAsyncDisposable
 
         return new RunesvanerOpenTelemetryExporter(tracerProvider, meterProvider);
     }
+
+    /// <summary>
+    /// Points one configured endpoint at each signal's OTLP path. The OTLP exporter uses the
+    /// configured path verbatim, so handing a full <c>/v1/traces</c> URL to the metric exporter
+    /// would post metric payloads to the trace path.
+    /// </summary>
+    private static Uri ResolveEndpoint(Uri endpoint, string signalPath, OtlpExportProtocol protocol)
+    {
+        if (protocol != OtlpExportProtocol.HttpProtobuf)
+        {
+            // gRPC addresses the collector service method itself; a path would break the call.
+            return endpoint;
+        }
+
+        var path = endpoint.AbsolutePath;
+
+        if (path.Length <= 1)
+        {
+            return WithPath(endpoint, signalPath);
+        }
+
+        foreach (var known in new[] { TracesPath, MetricsPath })
+        {
+            if (path.EndsWith(known, StringComparison.OrdinalIgnoreCase))
+            {
+                return WithPath(endpoint, path[..^known.Length].TrimEnd('/') + signalPath);
+            }
+        }
+
+        if (path.EndsWith("/v1", StringComparison.OrdinalIgnoreCase))
+        {
+            return WithPath(endpoint, path[..^3].TrimEnd('/') + signalPath);
+        }
+
+        // Any other path is an explicit gateway rewrite; keep it for both signals.
+        return endpoint;
+    }
+
+    private static Uri WithPath(Uri endpoint, string path)
+        => new UriBuilder(endpoint) { Path = path }.Uri;
 
     /// <summary>Emits spans, segments, metrics, and usage for one record.</summary>
     public void Export(RunesvanerRequestRecord record)

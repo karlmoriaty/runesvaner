@@ -347,6 +347,31 @@ Design intent:
 
 SQLite implements both (default); JSONL implements write and import (fallback/interchange). Studio depends on `IRunesvanerQueryStore`.
 
+Shipped shape (0.3): the write and read members are `WriteAsync` / `FlushAsync` and
+`ReadRequestsAsync(sessionId, limit)` / `GetRequestAsync` / `ReadSessionsAsync`. Paged and filtered
+reads take a `RunesvanerQueryFilter`:
+
+```csharp
+public sealed record RunesvanerQueryFilter
+{
+    public string? SessionId { get; init; }
+    public string? Status { get; init; }
+    public string? Model { get; init; }
+    public string? Provider { get; init; }
+    public DateTimeOffset? FromUtc { get; init; }
+    public DateTimeOffset? ToUtc { get; init; }
+    public DateTimeOffset? AfterStartedAtUtc { get; init; }   // keyset cursor
+    public string? AfterRequestId { get; init; }              // cursor tiebreaker
+    public int Limit { get; init; }                           // default 100
+}
+```
+
+Ordering is `StartedAtUtc DESC, RequestId DESC`; `Apply` implements the same contract in memory.
+`ReadRequestsAsync(RunesvanerQueryFilter, CancellationToken)` arrives as a default interface member,
+so third-party stores keep compiling, and `SqliteRunesvanerStore` overrides it to push every
+predicate into one query. `GetSessionAsync` and `RunesvanerRequestSummary` from the sketch above
+remain open work; `ReadSessionsAsync` covers the session list for now.
+
 ---
 
 ## 7. Price table extensions
