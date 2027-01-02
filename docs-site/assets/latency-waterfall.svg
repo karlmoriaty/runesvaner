@@ -1,0 +1,151 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 680" width="1200" height="680" role="img" aria-labelledby="title desc">
+  <title id="title">Anatomy of one AI request — latency waterfall and cost ledger</title>
+  <desc id="desc">Illustrative Runesvaner view: one streaming request split into Queue, Connect, Upload, Provider queue, TTFT, Generation and Unaccounted segments over 8.4 seconds, with a $0.0076 cost ledger and stream metrics.</desc>
+  <defs>
+    <clipPath id="clip">
+      <rect width="1200" height="680" rx="22"/>
+    </clipPath>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0c1015"/>
+      <stop offset="0.55" stop-color="#0a0c0f"/>
+      <stop offset="1" stop-color="#0d1116"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.85" cy="0.06" r="0.7">
+      <stop offset="0" stop-color="#c8963e" stop-opacity="0.13"/>
+      <stop offset="0.55" stop-color="#c8963e" stop-opacity="0.03"/>
+      <stop offset="1" stop-color="#c8963e" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#ffffff" stroke-opacity="0.022" stroke-width="1"/>
+    </pattern>
+    <linearGradient id="genbar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#b7852f"/>
+      <stop offset="1" stop-color="#e3b65f"/>
+    </linearGradient>
+  </defs>
+  <style>
+    .ui { font-family: 'Segoe UI', 'Helvetica Neue', Arial, sans-serif; }
+    .mono { font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, 'SF Mono', 'DejaVu Sans Mono', monospace; }
+  </style>
+
+  <g clip-path="url(#clip)">
+    <rect width="1200" height="680" fill="url(#bg)"/>
+    <rect width="1200" height="680" fill="url(#glow)"/>
+    <rect width="1200" height="680" fill="url(#grid)"/>
+  </g>
+  <rect x="0.75" y="0.75" width="1198.5" height="678.5" rx="21.25" fill="none" stroke="#222a33" stroke-width="1.5"/>
+
+  <!-- header -->
+  <text x="56" y="62" class="mono" font-size="11.5" letter-spacing="2.6" fill="#c8963e">ANATOMY OF ONE REQUEST</text>
+  <text x="56" y="102" class="ui" font-size="27" font-weight="600" fill="#e8ecf1">Where the time went — and where the money went.</text>
+  <text x="56" y="130" class="ui" font-size="13.5" fill="#9aa6b2">One streaming chat call, broken into recorded latency segments and a provider-priced cost ledger.</text>
+
+  <!-- left: waterfall panel -->
+  <rect x="56" y="164" width="744" height="452" rx="16" fill="#101419" stroke="#222a33" stroke-width="1.2"/>
+
+  <text x="84" y="200" class="mono" font-size="10" letter-spacing="1.8" fill="#6b7785">SEGMENT</text>
+  <text x="300" y="200" text-anchor="end" class="mono" font-size="10" letter-spacing="1.8" fill="#6b7785">DURATION</text>
+
+  <!-- time grid -->
+  <g stroke="#ffffff" stroke-opacity="0.045" stroke-width="1">
+    <line x1="344" y1="212" x2="344" y2="574"/>
+    <line x1="445.9" y1="212" x2="445.9" y2="574"/>
+    <line x1="547.8" y1="212" x2="547.8" y2="574"/>
+    <line x1="649.7" y1="212" x2="649.7" y2="574"/>
+    <line x1="751.6" y1="212" x2="751.6" y2="574"/>
+  </g>
+  <g class="mono" font-size="9.5" fill="#6b7785" text-anchor="middle">
+    <text x="344" y="596">0 s</text>
+    <text x="445.9" y="596">2 s</text>
+    <text x="547.8" y="596">4 s</text>
+    <text x="649.7" y="596">6 s</text>
+    <text x="751.6" y="596">8 s</text>
+  </g>
+
+  <!-- rows -->
+  <g>
+    <!-- Queue -->
+    <text x="84" y="239" class="ui" font-size="15.5" fill="#e8ecf1">Queue</text>
+    <text x="300" y="239" text-anchor="end" class="mono" font-size="11.5" fill="#9aa6b2">0.06 s</text>
+    <rect x="344" y="228" width="428" height="12" rx="6" fill="#151a20"/>
+    <rect x="344" y="228" width="3.1" height="12" rx="1.5" fill="#3d4a57"/>
+
+    <!-- Connect -->
+    <text x="84" y="287" class="ui" font-size="15.5" fill="#e8ecf1">Connect</text>
+    <text x="300" y="287" text-anchor="end" class="mono" font-size="11.5" fill="#9aa6b2">0.14 s</text>
+    <rect x="344" y="276" width="428" height="12" rx="6" fill="#151a20"/>
+    <rect x="347.1" y="276" width="7.1" height="12" rx="3" fill="#4c5c6c"/>
+
+    <!-- Upload -->
+    <text x="84" y="335" class="ui" font-size="15.5" fill="#e8ecf1">Upload</text>
+    <text x="300" y="335" text-anchor="end" class="mono" font-size="11.5" fill="#9aa6b2">0.22 s</text>
+    <rect x="344" y="324" width="428" height="12" rx="6" fill="#151a20"/>
+    <rect x="354.2" y="324" width="11.2" height="12" rx="3" fill="#5c6d7e"/>
+
+    <!-- Provider queue -->
+    <text x="84" y="383" class="ui" font-size="15.5" fill="#e8ecf1">Provider queue</text>
+    <text x="300" y="383" text-anchor="end" class="mono" font-size="11.5" fill="#9aa6b2">0.71 s</text>
+    <rect x="344" y="372" width="428" height="12" rx="6" fill="#151a20"/>
+    <rect x="365.4" y="372" width="36.2" height="12" rx="6" fill="#96793e"/>
+
+    <!-- TTFT -->
+    <text x="84" y="431" class="ui" font-size="15.5" fill="#e8ecf1">TTFT</text>
+    <text x="300" y="431" text-anchor="end" class="mono" font-size="11.5" fill="#9aa6b2">1.28 s</text>
+    <rect x="344" y="420" width="428" height="12" rx="6" fill="#151a20"/>
+    <rect x="401.6" y="420" width="65.2" height="12" rx="6" fill="#bd8b33"/>
+
+    <!-- Generation -->
+    <text x="84" y="479" class="ui" font-size="15.5" fill="#e8ecf1">Generation</text>
+    <text x="300" y="479" text-anchor="end" class="mono" font-size="11.5" fill="#d9a94f">5.94 s</text>
+    <rect x="344" y="468" width="428" height="12" rx="6" fill="#151a20"/>
+    <rect x="466.8" y="468" width="302.6" height="12" rx="6" fill="url(#genbar)"/>
+
+    <!-- Unaccounted -->
+    <text x="84" y="527" class="ui" font-size="15.5" fill="#9aa6b2">Unaccounted</text>
+    <text x="300" y="527" text-anchor="end" class="mono" font-size="11.5" fill="#9aa6b2">0.05 s</text>
+    <rect x="344" y="516" width="428" height="12" rx="6" fill="#151a20"/>
+    <rect x="769.5" y="516" width="2.5" height="12" rx="1.2" fill="#6b7785"/>
+  </g>
+
+  <!-- right: cost ledger -->
+  <rect x="828" y="164" width="316" height="280" rx="16" fill="#101419" stroke="#222a33" stroke-width="1.2"/>
+  <text x="852" y="200" class="mono" font-size="10" letter-spacing="1.8" fill="#6b7785">COST LEDGER</text>
+  <text x="852" y="250" class="mono" font-size="30" font-weight="700" fill="#c8963e">$0.0076</text>
+  <text x="990" y="250" class="mono" font-size="10.5" fill="#6b7785">USD</text>
+  <line x1="852" y1="270" x2="1120" y2="270" stroke="#1e262f" stroke-width="1"/>
+
+  <g class="ui" font-size="12.5" fill="#9aa6b2">
+    <text x="852" y="298">Input · 1,842 tok</text>
+    <text x="852" y="328">Cached read · 1,536 tok</text>
+    <text x="852" y="358">Output · 512 tok</text>
+  </g>
+  <g class="mono" font-size="11.5" fill="#e8ecf1" text-anchor="end">
+    <text x="1120" y="298">$0.00230</text>
+    <text x="1120" y="328">$0.00019</text>
+    <text x="1120" y="358">$0.00512</text>
+  </g>
+
+  <rect x="852" y="376" width="154" height="26" rx="13" fill="#3a2e1c"/>
+  <text x="864" y="393" class="mono" font-size="10" fill="#d9a94f">cache saved ≈ $0.0017</text>
+  <text x="852" y="422" class="mono" font-size="9.5" fill="#6b7785">attempts 1 · duplicate billing: none</text>
+
+  <!-- right: stream metrics -->
+  <rect x="828" y="460" width="316" height="156" rx="16" fill="#101419" stroke="#222a33" stroke-width="1.2"/>
+  <text x="852" y="488" class="mono" font-size="10" letter-spacing="1.8" fill="#6b7785">STREAM METRICS</text>
+
+  <g class="mono">
+    <text x="852" y="516" font-size="9" letter-spacing="1.4" fill="#6b7785">TTFT</text>
+    <text x="852" y="540" font-size="16" font-weight="600" fill="#e8ecf1">1.28 s</text>
+    <text x="984" y="516" font-size="9" letter-spacing="1.4" fill="#6b7785">ITL P95</text>
+    <text x="984" y="540" font-size="16" font-weight="600" fill="#e8ecf1">42 ms</text>
+
+    <text x="852" y="568" font-size="9" letter-spacing="1.4" fill="#6b7785">TOKENS / S</text>
+    <text x="852" y="592" font-size="16" font-weight="600" fill="#e8ecf1">51.2</text>
+    <text x="984" y="568" font-size="9" letter-spacing="1.4" fill="#6b7785">CHUNKS</text>
+    <text x="984" y="592" font-size="16" font-weight="600" fill="#e8ecf1">148</text>
+  </g>
+
+  <!-- footer -->
+  <text x="56" y="650" class="mono" font-size="10.5" fill="#6b7785">Illustrative values. Unmeasurable spans are recorded as estimated — never shown as exact.</text>
+  <text x="1144" y="650" text-anchor="end" class="mono" font-size="10" letter-spacing="1.5" fill="#6b7785">RUNESVANER · .NET 10</text>
+</svg>

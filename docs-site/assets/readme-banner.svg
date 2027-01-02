@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 400" width="1280" height="400" role="img" aria-labelledby="title desc">
+  <title id="title">Runesvaner — AI request profiler for .NET</title>
+  <desc id="desc">Runesvaner: see every millisecond and every cent of an AI request. A compact latency waterfall and cost readout sit beside the brand.</desc>
+  <defs>
+    <clipPath id="clip">
+      <rect width="1280" height="400" rx="22"/>
+    </clipPath>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0c1015"/>
+      <stop offset="0.55" stop-color="#0a0c0f"/>
+      <stop offset="1" stop-color="#0d1116"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.8" cy="0.18" r="0.75">
+      <stop offset="0" stop-color="#c8963e" stop-opacity="0.16"/>
+      <stop offset="0.5" stop-color="#c8963e" stop-opacity="0.04"/>
+      <stop offset="1" stop-color="#c8963e" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#ffffff" stroke-opacity="0.025" stroke-width="1"/>
+    </pattern>
+    <linearGradient id="gen" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#b7852f"/>
+      <stop offset="1" stop-color="#e3b65f"/>
+    </linearGradient>
+    <filter id="blur" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="20"/>
+    </filter>
+  </defs>
+  <style>
+    .ui { font-family: 'Segoe UI', 'Helvetica Neue', Arial, sans-serif; }
+    .mono { font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, 'SF Mono', 'DejaVu Sans Mono', monospace; }
+  </style>
+
+  <g clip-path="url(#clip)">
+    <rect width="1280" height="400" fill="url(#bg)"/>
+    <rect width="1280" height="400" fill="url(#glow)"/>
+    <rect width="1280" height="400" fill="url(#grid)"/>
+    <circle cx="1090" cy="40" r="150" fill="#c8963e" opacity="0.08" filter="url(#blur)"/>
+  </g>
+  <rect x="0.75" y="0.75" width="1278.5" height="398.5" rx="21.25" fill="none" stroke="#222a33" stroke-width="1.5"/>
+
+  <!-- brand mark -->
+  <g transform="translate(64 54) scale(2.5)">
+    <path d="M16 4 28 16 16 28 4 16Z" fill="none" stroke="#c8963e" stroke-width="1.3"/>
+    <path d="M16 10v12M10 16h12" stroke="#6b7785" stroke-width="1"/>
+    <circle cx="16" cy="16" r="2" fill="#c8963e"/>
+  </g>
+
+  <text x="164" y="68" class="mono" font-size="11.5" letter-spacing="3" fill="#c8963e">AI REQUEST PROFILER FOR .NET</text>
+  <text x="162" y="120" class="ui" font-size="48" font-weight="700" letter-spacing="6" fill="#e8ecf1">RUNESVANER</text>
+
+  <text x="64" y="228" class="ui" font-size="22" font-weight="600" fill="#e8ecf1">See every millisecond and every cent of an AI request.</text>
+  <text x="64" y="266" class="ui" font-size="16" fill="#9aa6b2">Latency waterfalls and cost ledgers for LLM, embedding and vector calls —</text>
+  <text x="64" y="290" class="ui" font-size="16" fill="#9aa6b2">in-process, local-first, and safe under Native AOT.</text>
+  <text x="64" y="342" class="mono" font-size="10.5" letter-spacing="1.6" fill="#6b7785">MICROSOFT.EXTENSIONS.AI · SEMANTIC KERNEL · VECTORDATA · OTLP</text>
+
+  <!-- waterfall card -->
+  <rect x="760" y="46" width="464" height="308" rx="16" fill="#101419" stroke="#222a33" stroke-width="1.2"/>
+  <text x="786" y="82" class="mono" font-size="10" letter-spacing="2" fill="#6b7785">LATENCY WATERFALL</text>
+  <text x="1200" y="82" text-anchor="end" class="mono" font-size="13" font-weight="700" fill="#c8963e">$0.0076</text>
+  <line x1="786" y1="94" x2="1200" y2="94" stroke="#1c242d" stroke-width="1"/>
+
+  <line x1="972.5" y1="106" x2="972.5" y2="288" stroke="#ffffff" stroke-opacity="0.035" stroke-width="1"/>
+  <line x1="1043" y1="106" x2="1043" y2="288" stroke="#ffffff" stroke-opacity="0.035" stroke-width="1"/>
+  <line x1="1113.5" y1="106" x2="1113.5" y2="288" stroke="#ffffff" stroke-opacity="0.035" stroke-width="1"/>
+
+  <!-- rows: label, track, bar -->
+  <g class="mono" font-size="10.5" fill="#9aa6b2">
+    <text x="786" y="124">Queue</text>
+    <rect x="902" y="116" width="296" height="8" rx="4" fill="#161b22"/>
+    <rect x="902" y="116" width="4" height="8" rx="2" fill="#3d4a57"/>
+
+    <text x="786" y="154">Connect</text>
+    <rect x="902" y="146" width="296" height="8" rx="4" fill="#161b22"/>
+    <rect x="905.5" y="146" width="6" height="8" rx="3" fill="#4c5c6c"/>
+
+    <text x="786" y="184">Upload</text>
+    <rect x="902" y="176" width="296" height="8" rx="4" fill="#161b22"/>
+    <rect x="909.5" y="176" width="9" height="8" rx="3" fill="#5c6d7e"/>
+
+    <text x="786" y="214">Provider queue</text>
+    <rect x="902" y="206" width="296" height="8" rx="4" fill="#161b22"/>
+    <rect x="917" y="206" width="25" height="8" rx="4" fill="#96793e"/>
+
+    <text x="786" y="244">TTFT</text>
+    <rect x="902" y="236" width="296" height="8" rx="4" fill="#161b22"/>
+    <rect x="942" y="236" width="45" height="8" rx="4" fill="#bd8b33"/>
+
+    <text x="786" y="274">Generation</text>
+    <rect x="902" y="266" width="296" height="8" rx="4" fill="#161b22"/>
+    <rect x="986.5" y="266" width="209" height="8" rx="4" fill="url(#gen)"/>
+  </g>
+
+  <text x="786" y="318" class="mono" font-size="9.5" fill="#6b7785">TTFT 1.28 s  ·  ITL p95 42 ms  ·  51.2 tok/s</text>
+</svg>

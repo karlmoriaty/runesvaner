@@ -28,9 +28,12 @@ const pages = sourceFiles.map((file) => {
 
 fs.rmSync(outputDirectory, { recursive: true, force: true });
 fs.mkdirSync(path.join(outputDirectory, 'assets'), { recursive: true });
-fs.copyFileSync(path.join(assetsDirectory, 'site.css'), path.join(outputDirectory, 'assets', 'site.css'));
-fs.copyFileSync(path.join(assetsDirectory, 'logo.svg'), path.join(outputDirectory, 'assets', 'logo.svg'));
-fs.copyFileSync(path.join(assetsDirectory, 'search.js'), path.join(outputDirectory, 'assets', 'search.js'));
+for (const file of fs.readdirSync(assetsDirectory)) {
+  const source = path.join(assetsDirectory, file);
+  if (fs.statSync(source).isFile()) {
+    fs.copyFileSync(source, path.join(outputDirectory, 'assets', file));
+  }
+}
 
 const searchIndex = pages.map((page) => ({
   slug: page.slug,
