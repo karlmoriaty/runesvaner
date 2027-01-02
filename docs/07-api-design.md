@@ -561,6 +561,11 @@ so third-party stores keep compiling, and `SqliteRunesvanerStore` overrides it t
 predicate into one query. `GetSessionAsync` and `RunesvanerRequestSummary` from the sketch above
 remain open work; `ReadSessionsAsync` covers the session list for now.
 
+A third-party implementation can be measured against the same contract the built-in stores are: one shared
+conformance suite runs every backend through the same assertions (`docs/12-testing-and-benchmarks.md` §5.3), with
+`RunesvanerQueryFilter.Apply` as the oracle. Declaring a capability you do not honour is a bug that suite catches;
+declaring nothing leaves only filtering trusted.
+
 ---
 
 ## 7. Price table extensions

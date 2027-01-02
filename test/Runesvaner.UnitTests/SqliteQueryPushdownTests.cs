@@ -188,53 +188,6 @@ public sealed class SqliteQueryPushdownTests
     }
 
     [Fact]
-    public async Task InMemoryStoreMatchesSqliteFilterSemantics()
-    {
-        var now = DateTimeOffset.UtcNow;
-        var records = new[]
-        {
-            CreateRecord("keep-1", "Ok", "model-a", "openai", now),
-            CreateRecord("keep-2", "Ok", "model-a", "openai", now.AddMinutes(-1)),
-            CreateRecord("drop-status", "Error", "model-a", "openai", now.AddMinutes(-2)),
-            CreateRecord("drop-window", "Ok", "model-a", "openai", now.AddMinutes(-120)),
-        };
-
-        var writer = new InMemoryRunesvanerStore();
-
-        // The additive default interface member is reachable through the interface only.
-        IRunesvanerQueryStore memory = writer;
-        foreach (var record in records)
-        {
-            await writer.WriteAsync(record, TestContext.Current.CancellationToken);
-        }
-
-        var filter = new RunesvanerQueryFilter
-        {
-            Status = "OK",
-            Model = "model-a",
-            Provider = "OpenAI",
-            FromUtc = now.AddMinutes(-10),
-            Limit = 1,
-        };
-
-        var fromDefault = await memory.ReadRequestsAsync(filter, TestContext.Current.CancellationToken);
-        var kept = Assert.Single(fromDefault);
-        Assert.Equal("keep-1", kept.RequestId);
-
-        var path = Path.Combine(CreateDirectory(), "conformance.db");
-        using var sqlite = new SqliteRunesvanerStore(path);
-        foreach (var record in records)
-        {
-            await sqlite.WriteAsync(record, TestContext.Current.CancellationToken);
-        }
-
-        var fromSqlite = await sqlite.ReadRequestsAsync(filter, TestContext.Current.CancellationToken);
-        Assert.Equal(
-            fromDefault.Select(record => record.RequestId),
-            fromSqlite.Select(record => record.RequestId));
-    }
-
-    [Fact]
     public void FilterApplyTreatsZeroAndNegativeLimitsAsOneRecord()
     {
         var now = DateTimeOffset.UtcNow;
