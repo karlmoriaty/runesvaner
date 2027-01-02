@@ -161,10 +161,29 @@ public sealed class RunesvanerOptions
             MaxHeaderValueLength,
             ContentRedactor);
 
-    /// <summary>Gets or sets the retention window in days; zero disables time-based pruning.</summary>
+    /// <summary>
+    /// Gets or sets the retention window in days; zero disables time-based pruning.
+    /// </summary>
+    /// <remarks>
+    /// The window is enforced at three moments: when a store is opened, periodically while it is written to, and
+    /// whenever <c>PruneAsync</c> is called. Storage modes without a prune path (None, External) keep whatever the
+    /// backend they delegate to keeps.
+    /// </remarks>
     public int RetentionDays { get; set; }
 
-    /// <summary>Gets or sets the maximum stored bytes; zero disables size-based pruning.</summary>
+    /// <summary>
+    /// Gets or sets the maximum bytes of captured content to keep; zero disables size-based pruning.
+    /// </summary>
+    /// <remarks>
+    /// The budget counts the bytes of stored content - the serialized record in file and database backends, an
+    /// approximation per record in memory - because that is the quantity a prune can actually bring under a limit.
+    /// It is not the number <c>ls -l</c> reports: pages, indexes, and a file's high-water mark all cost space around
+    /// the content, so the physical file of a capture within budget can be larger than the number configured here.
+    /// <para>
+    /// Trimming keeps the newest records and stops at one record, so a budget smaller than a single capture cannot
+    /// be met and never empties the store.
+    /// </para>
+    /// </remarks>
     public long MaxStorageBytes { get; set; }
 
     /// <summary>Gets or sets the head sampling rate between 0 and 1.</summary>

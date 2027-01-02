@@ -8,8 +8,37 @@ public sealed class InMemoryRunesvanerStore
         IRunesvanerStreamingQueryStore,
         IRunesvanerOpenInfo
 {
+    private const int ApproximateRecordBytes = 512;
+
     private readonly object _gate = new();
-    private readonly List<RunesvanerRequestRecord> _records = new();
+    private readonly List<RunesvanerRequestRecord> _records = [];
+    private readonly int _retentionDays;
+    private readonly long _maxStorageBytes;
+
+    /// <summary>Stores records without a retention limit, as tests and samples do.</summary>
+    public InMemoryRunesvanerStore()
+    {
+    }
+
+    /// <summary>
+    /// Stores records while honouring the configured retention window and size budget.
+    /// </summary>
+    /// <param name="options">Retention settings to enforce, or null to keep every record.</param>
+    /// <remarks>
+    /// Retention used to be a filesystem concern only: the in-memory store kept whatever it was handed, and
+    /// Memory mode never passed options to it. A capture configured with a seven-day window and a size budget was
+    /// therefore unbounded for the lifetime of the process, which is the entire capture for the mode most samples
+    /// and short-lived services use.
+    /// <para>
+    /// The size budget is measured in approximate record bytes, since there is no file to stat and the point of
+    /// the bound in this mode is heap held by retained records.
+    /// </para>
+    /// </remarks>
+    public InMemoryRunesvanerStore(RunesvanerOptions? options)
+    {
+        _retentionDays = options?.RetentionDays ?? 0;
+        _maxStorageBytes = options?.MaxStorageBytes ?? 0;
+    }
 
     /// <inheritdoc />
     public string OpenMode => "in-memory";
@@ -31,6 +60,40 @@ public sealed class InMemoryRunesvanerStore
         lock (_gate)
         {
             _records.Add(record);
+            PruneLocked();
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
+    /// <summary>Applies the configured retention window and size budget to the retained records.</summary>
+    private void PruneLocked()
+    {
+        if (_retentionDays > 0)
+        {
+            var cutoff = DateTimeOffset.UtcNow.AddDays(-_retentionDays);
+            _records.RemoveAll(record => record.StartedAtUtc.ToUniversalTime() < cutoff);
+        }
+
+        if (_maxStorageBytes > 0)
+        {
+            while (_records.Count > 1 && (long)_records.Count * ApproximateRecordBytes > _maxStorageBytes)
+            {
+                _records.RemoveAt(0);
+            }
+        }
+    }
+
+    /// <summary>Applies the configured retention window and size budget to the retained records.</summary>
+    /// <param name="cancellationToken">Cancels the pass.</param>
+    /// <returns>A completed task.</returns>
+    public ValueTask PruneAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        lock (_gate)
+        {
+            PruneLocked();
         }
 
         return ValueTask.CompletedTask;

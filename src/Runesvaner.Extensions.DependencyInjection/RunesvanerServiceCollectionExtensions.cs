@@ -93,7 +93,10 @@ public static class RunesvanerServiceCollectionExtensions
             StorageMode.Sqlite => new SqliteRunesvanerStore(
                 Path.Combine(options.StoragePath, SqliteFileName),
                 options),
-            StorageMode.Memory => new InMemoryRunesvanerStore(),
+            // Retention settings are honoured in every mode, including this one. The in-memory store used to be
+            // constructed without options, so the window and budget documented for a capture simply did not apply
+            // for as long as the process ran - which for Memory mode is the whole capture.
+            StorageMode.Memory => new InMemoryRunesvanerStore(options),
             _ => throw new ArgumentOutOfRangeException(
                 nameof(options),
                 options.StorageMode,

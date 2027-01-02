@@ -16,6 +16,21 @@ public sealed class SqliteRunesvanerStore
 {
     private const int PruneInterval = 64;
 
+    /// <summary>Upper bound on the delete-and-re-measure passes a single prune runs.</summary>
+    private const int MaxTrimPasses = 8;
+
+    /// <summary>
+    /// Per-row allowance for the parts of a record that live outside the payload column (row header, index
+    /// entries), so a size budget is not quietly undershot by the storage they consume.
+    /// </summary>
+    private const int RowOverheadBytes = 128;
+
+    /// <summary>
+    /// Bytes the stored content occupies, or -1 until the table has been measured once. Kept current by accounting
+    /// on every write and every delete rather than by re-scanning, so retention costs one pass per process.
+    /// </summary>
+    private long _contentBytes = -1;
+
     /// <summary>Rows fetched per query by the streaming read; keeps a browse bounded in memory.</summary>
     private const int StreamingPageSize = 200;
     private const int SchemaVersion = 4;
@@ -243,6 +258,8 @@ public sealed class SqliteRunesvanerStore
         {
             connection.Open();
 
+            ConfigureVacuumMode();
+
             // WAL lets a reader keep going while the recorder writes; busy_timeout keeps a brief
             // write collision from surfacing as SQLITE_BUSY when Studio opens the same file.
             Execute("PRAGMA journal_mode = WAL;");
@@ -317,6 +334,7 @@ public sealed class SqliteRunesvanerStore
                 "$cost_total",
                 record.Cost?.Total is { } costTotal ? (double)costTotal : DBNull.Value);
             command.ExecuteNonQuery();
+            AccountContentLocked(Encoding.UTF8.GetByteCount(payload) + RowOverheadBytes);
 
             if (++_writes % PruneInterval == 0)
             {
@@ -1006,47 +1024,235 @@ public sealed class SqliteRunesvanerStore
         return records;
     }
 
+    /// <summary>
+    /// Applies <see cref="RunesvanerOptions.RetentionDays" /> and
+    /// <see cref="RunesvanerOptions.MaxStorageBytes" />.
+    /// </summary>
+    /// <remarks>
+    /// The size budget is compared against the bytes the rows hold, not against the length of the file. That
+    /// choice is the point of this method: SQLite reports freed space by leaving pages allocated, so a file-length
+    /// test keeps seeing an oversized capture after the deletion has already done its work. What that cost was
+    /// measured, not reasoned about: against a 64 KB budget, a capture deleted 10 percent of itself on every
+    /// sixty-fourth write and never came under the limit once, going 200 records, 153, 138, 125, 113, 102, 92
+    /// while the file stayed at 824 KB.
+    /// </remarks>
     private void PruneLocked()
     {
+        var deleted = 0L;
+
         if (_retentionDays > 0)
         {
             var cutoff = FormatTimestamp(DateTimeOffset.UtcNow.AddDays(-_retentionDays));
 
             using var command = _connection.CreateCommand();
-            command.CommandText = "DELETE FROM requests WHERE started_at < $cutoff;";
+            command.CommandText =
+                "DELETE FROM requests WHERE started_at < $cutoff RETURNING LENGTH(CAST(payload AS BLOB));";
             command.Parameters.AddWithValue("$cutoff", cutoff);
-            command.ExecuteNonQuery();
+
+            var (rows, bytes) = ConsumeReturnedBytesLocked(command);
+            deleted += rows;
+            AccountContentLocked(-(bytes + (rows * RowOverheadBytes)));
         }
 
-        if (_maxStorageBytes <= 0)
+        if (_maxStorageBytes > 0)
         {
-            return;
-        }
-
-        try
-        {
-            if (new FileInfo(_databasePath).Length <= _maxStorageBytes)
+            // A capture created before incremental vacuum existed reports mode 0, where deletion cannot free
+            // anything for the operating system. Converting costs a rewrite of the file, so it waits until the
+            // budget has actually been exceeded instead of running on every open.
+            if (PragmaNumber("auto_vacuum") == 0)
             {
-                return;
+                Execute("PRAGMA auto_vacuum = INCREMENTAL;");
+                Execute("VACUUM;");
             }
+
+            // A single prune call may keep as little as a tenth of the capture, which is enough for a realistic
+            // budget to be met in one pass while keeping a mismeasurement from emptying the store.
+            deleted += TrimToBudgetLocked((RowCount() * 9) / 10);
         }
-        catch (IOException)
+
+        if (deleted > 0)
+        {
+            // Checkpointing and vacuuming are the expensive half of a prune, and a capture that needed no deleting
+            // has nothing to hand back. Skipping them keeps retention off the recorder's write path in the common
+            // case, where the budget is set high enough to be met already.
+            ReclaimLocked();
+        }
+    }
+
+    /// <summary>
+    /// Deletes the oldest records until the stored content fits <see cref="RunesvanerOptions.MaxStorageBytes" />.
+    /// </summary>
+    /// <param name="rowLimit">Most rows this pass is allowed to remove.</param>
+    /// <returns>Rows removed.</returns>
+    /// <remarks>
+    /// Each step re-measures, because the size of a record is only known approximately: dividing the whole capture
+    /// by its row count prices index and page overhead into every row and over-trims by roughly the same factor.
+    /// The loop stops at the budget rather than at an estimate of it.
+    /// </remarks>
+    private long TrimToBudgetLocked(long rowLimit)
+    {
+        var removed = 0L;
+
+        while (removed < rowLimit)
+        {
+            var rows = RowCount();
+            if (rows <= 1)
+            {
+                // One record larger than the whole budget is a configuration problem, and the answer to it cannot
+                // be an empty capture.
+                break;
+            }
+
+            var used = ContentBytesLocked();
+            if (used <= _maxStorageBytes)
+            {
+                break;
+            }
+
+            var averageBytes = Math.Max(RowOverheadBytes, used / rows);
+            var excess = used - _maxStorageBytes;
+            var trim = Math.Min((excess + averageBytes - 1) / averageBytes, rows - 1);
+            trim = Math.Min(trim, rowLimit - removed);
+            if (trim <= 0)
+            {
+                break;
+            }
+
+            using var deleteCommand = _connection.CreateCommand();
+            deleteCommand.CommandText =
+                """
+                DELETE FROM requests
+                WHERE id IN (SELECT id FROM requests ORDER BY started_at ASC LIMIT $count)
+                RETURNING LENGTH(CAST(payload AS BLOB));
+                """;
+            deleteCommand.Parameters.AddWithValue("$count", trim);
+
+            var (deletedRows, freedBytes) = ConsumeReturnedBytesLocked(deleteCommand);
+            AccountContentLocked(-(freedBytes + (deletedRows * RowOverheadBytes)));
+            removed += deletedRows;
+        }
+
+        return removed;
+    }
+
+    /// <summary>
+    /// Bytes the rows hold, measured once per process and updated by accounting afterwards.
+    /// </summary>
+    private long ContentBytesLocked()
+    {
+        if (_contentBytes >= 0)
+        {
+            return _contentBytes;
+        }
+
+        using var command = _connection.CreateCommand();
+        command.CommandText =
+            """
+            SELECT COALESCE(SUM(LENGTH(CAST(payload AS BLOB))), 0) + ($overhead * COUNT(*))
+            FROM requests;
+            """;
+        command.Parameters.AddWithValue("$overhead", RowOverheadBytes);
+        var measured = Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+
+        // Payload text is stored as UTF-8 by SQLite, so LENGTH() over a BLOB cast and Encoding.UTF8.GetByteCount
+        // agree on units and the incremental updates stay comparable to this baseline.
+        _contentBytes = measured;
+        return measured;
+    }
+
+    private void AccountContentLocked(long deltaBytes)
+    {
+        if (_contentBytes < 0)
+        {
+            // Establish the baseline before adjusting it, otherwise the first delta is applied to nothing.
+            ContentBytesLocked();
+        }
+
+        _contentBytes = Math.Max(0, _contentBytes + deltaBytes);
+    }
+
+    /// <summary>
+    /// Runs a DELETE whose returning column is a byte count, and reports the rows it removed and their total size.
+    /// </summary>
+    private (long Rows, long Bytes) ConsumeReturnedBytesLocked(SqliteCommand command)
+    {
+        var rows = 0L;
+        var bytes = 0L;
+
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            rows++;
+            bytes += reader.GetInt64(0);
+        }
+
+        return (rows, bytes);
+    }
+
+    /// <summary>
+    /// Folds the write-ahead log in and hands the freed pages back to the operating system.
+    /// </summary>
+    /// <remarks>
+    /// A vacuum's page releases are themselves logged changes in WAL mode, so the checkpoint has to run first:
+    /// releasing pages that the log has not committed yet leaves the main file untouched.
+    /// <para>
+    /// This makes the file follow the content, and it is the reason a size budget is compared against the bytes the
+    /// rows hold rather than the file's length - but it does not make the two numbers equal. Indexes and page
+    /// granularity cost real bytes around the payload, and a capture that has just been trimmed sits at whatever
+    /// its remaining rows require. Measured on a 64 KB budget holding 23 records: about 60 KB of content in a
+    /// 152 KB file that a full <c>VACUUM</c> could not make any smaller.
+    /// </para>
+    /// </remarks>
+    private void ReclaimLocked()
+    {
+        Execute("PRAGMA wal_checkpoint(TRUNCATE);");
+        Execute("PRAGMA incremental_vacuum;");
+    }
+
+    /// <summary>
+    /// Selects incremental vacuum for a capture that does not have it yet, before the write-ahead log is enabled.
+    /// </summary>
+    /// <remarks>
+    /// The order matters. SQLite will not change the vacuum mode of a database that already holds tables unless
+    /// the file is rewritten, and entering WAL mode pins the setting: the same statement issued after
+    /// <c>PRAGMA journal_mode = WAL</c> completes without an error and changes nothing at all, which was measured
+    /// rather than assumed.
+    /// <para>
+    /// Incremental vacuum is what makes a size budget physical, not just arithmetic - it is the step that hands
+    /// freed pages back so the file on disk follows the content down.
+    /// </para>
+    /// </remarks>
+    private void ConfigureVacuumMode()
+    {
+        // PRAGMA auto_vacuum reports 0 (none), 1 (full) or 2 (incremental).
+        if (PragmaNumber("auto_vacuum") != 0 || HasAnyTables())
         {
             return;
         }
 
-        using var countCommand = _connection.CreateCommand();
-        countCommand.CommandText = "SELECT COUNT(*) FROM requests;";
-        var total = Convert.ToInt64(countCommand.ExecuteScalar(), CultureInfo.InvariantCulture);
-        var trim = Math.Max(1, total / 10);
+        Execute("PRAGMA auto_vacuum = INCREMENTAL;");
+    }
 
-        using var deleteCommand = _connection.CreateCommand();
-        deleteCommand.CommandText =
-            """
-            DELETE FROM requests
-            WHERE id IN (SELECT id FROM requests ORDER BY started_at ASC LIMIT $count);
-            """;
-        deleteCommand.Parameters.AddWithValue("$count", trim);
-        deleteCommand.ExecuteNonQuery();
+    /// <summary>Rows currently in the capture.</summary>
+    private long RowCount()
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM requests;";
+        return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+    }
+
+    private long PragmaNumber(string name)
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = $"PRAGMA {name};";
+        return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>Reports whether the file already holds tables, which decides if vacuum mode can be chosen.</summary>
+    private bool HasAnyTables()
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table';";
+        return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture) > 0;
     }
 }

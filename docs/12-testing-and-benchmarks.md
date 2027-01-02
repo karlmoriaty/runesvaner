@@ -46,7 +46,7 @@
 | Clock | Monotonic, fake clock, overflow |
 | Serialization | Schema, unknown fields, missing fields, oversized fields |
 | Redaction | Hashing, header blacklist, paths |
-| Retention | Time/size thresholds, active session protection |
+| Retention | Time/size thresholds, active session protection, budget convergence (a second pass deletes nothing), part-file ordering |
 | Circuit breaking | Queue full, IO failure, recovery |
 | Streaming state machine | First token, empty delta, cancellation, exception, dispose |
 
@@ -90,7 +90,7 @@
 | JSONL fallback append | Complete lines, readable, ordered |
 | Crash simulation | SQLite WAL recovery; JSONL half-line ignored |
 | Concurrent writes | Single writer, no interleaving |
-| Retention cleanup | Delete oldest, do not delete active |
+| Retention cleanup | Delete oldest, do not delete active, no pass empties the capture, content fits the budget |
 | Disk full | Circuit breaking, business succeeds |
 | JSONL import into SQLite | Consistent with source data, rebuildable |
 

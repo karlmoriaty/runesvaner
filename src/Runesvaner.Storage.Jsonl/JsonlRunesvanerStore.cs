@@ -14,7 +14,22 @@ public sealed class JsonlRunesvanerStore : IRunesvanerStore
     private readonly HashSet<string> _restricted = new(StringComparer.Ordinal);
     private readonly int _retentionDays;
     private readonly long _maxStorageBytes;
+    /// <summary>Appends between retention passes, matching the SQLite backend's cadence.</summary>
+    private const int PruneInterval = 64;
+
+    /// <summary>Share of the size budget a day's active file may hold before the day is split.</summary>
+    private const int RotationBudgetDivisor = 4;
+    private const long MinRotationBytes = 1024;
+
+    private int _appendsSincePrune;
     private string? _currentPath;
+
+    /// <summary>
+    /// The file the most recent record was written to. Retention leaves it alone even after the active file has
+    /// moved on, because rotation can put an empty file in front of it and a size pass that deletes both would
+    /// leave nothing at all - the newest record is as much "the active session" as the file handle is.
+    /// </summary>
+    private string? _lastWrittenPath;
     private DateOnly _currentDate;
 
     /// <summary>Creates a JSON Lines store under the supplied directory.</summary>
@@ -34,6 +49,17 @@ public sealed class JsonlRunesvanerStore : IRunesvanerStore
         Directory.CreateDirectory(_sessionsDirectory);
         RunesvanerFileSecurity.RestrictDirectory(_directory);
         RunesvanerFileSecurity.RestrictDirectory(_sessionsDirectory);
+
+        // A process that restarts before midnight used to keep every expired day on disk until the first write
+        // of a new date happened to roll the filename over - which a short-lived capture might never reach.
+        // Retention is due whenever a store opens an existing directory, not only when the date changes.
+        lock (_gate)
+        {
+            // Seed the date before pruning: the cutoff is computed from it, and the default DateOnly would throw
+            // instead of expiring anything for a store that has not written yet.
+            _currentDate = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
+            Prune(currentPath: null);
+        }
     }
 
     /// <summary>Appends one record to the current daily JSONL file.</summary>
@@ -47,6 +73,15 @@ public sealed class JsonlRunesvanerStore : IRunesvanerStore
             var path = GetCurrentPath();
             File.AppendAllText(path, line + Environment.NewLine);
             RestrictOnce(path);
+            _lastWrittenPath = path;
+
+            RotateIfNeeded(path);
+
+            if (++_appendsSincePrune >= PruneInterval)
+            {
+                _appendsSincePrune = 0;
+                Prune(_currentPath);
+            }
         }
 
         return ValueTask.CompletedTask;
@@ -82,7 +117,7 @@ public sealed class JsonlRunesvanerStore : IRunesvanerStore
             yield break;
         }
 
-        foreach (var file in Directory.EnumerateFiles(sessions, "*.jsonl").OrderBy(path => path, StringComparer.Ordinal))
+        foreach (var file in RunesvanerSessionFile.Order(Directory.EnumerateFiles(sessions, "*" + RunesvanerSessionFile.Extension)))
         {
             var number = 0;
 
@@ -232,20 +267,93 @@ public sealed class JsonlRunesvanerStore : IRunesvanerStore
         return _currentPath;
     }
 
-    private void Prune(string currentPath)
+    /// <summary>Applies the configured retention window and size budget to the day files immediately.</summary>
+    /// <param name="cancellationToken">Cancels the pass.</param>
+    /// <returns>A task that completes once expired files are gone and the budget is enforced.</returns>
+    public ValueTask PruneAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        lock (_gate)
+        {
+            Prune(_currentPath);
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
+    /// <summary>
+    /// Moves the active file to the next part of the same day once it holds its share of the size budget.
+    /// </summary>
+    /// <param name="path">The file just appended to.</param>
+    /// <remarks>
+    /// The suffix is a letter rather than a number, because ordinal ordering has to stay chronological and digits
+    /// sort *below* the letters of "jsonl": `20261127.2.jsonl` would be read before `20261127.jsonl`, replaying a
+    /// day out of order. `b` through `i` sort above the base name and below the next day's name.
+    /// <para>
+    /// The share is a quarter of the budget rather than all of it, because that leaves several whole files for
+    /// retention to remove from an oversized day. Without the split a busy day is one unsplittable object that
+    /// AC-051 forbids deleting, and the configured ceiling simply does not hold.
+    /// </para>
+    /// </remarks>
+    private void RotateIfNeeded(string path)
+    {
+        if (_maxStorageBytes <= 0)
+        {
+            return;
+        }
+
+        if (Length(path) < Math.Max(MinRotationBytes, _maxStorageBytes / RotationBudgetDivisor))
+        {
+            return;
+        }
+
+        // Number the new part above every part of this day that still exists. Searching for the first name that
+        // is free instead would reuse a number retention has just freed, and since ordering follows the part
+        // number, that puts newer content in an older slot - which is how a first attempt at this ended up with
+        // the day's newest record in 20261127c.jsonl while its older records sat in ...d and ...e, and size
+        // retention then deleted the wrong end of the day.
+        var nextPart = 2;
+
+        foreach (var existing in EnumerateSessionFiles())
+        {
+            if (RunesvanerSessionFile.TryParse(existing, out var day, out var part)
+                && day == _currentDate
+                && part >= nextPart)
+            {
+                nextPart = part + 1;
+            }
+        }
+
+        // No cap on the part number. A cap would concentrate everything after it into the active file, which
+        // AC-051 keeps from being deleted, and the budget would stop holding again - measured at 827 KB in one
+        // part against a 16 KB budget when the spread was capped at ten.
+        var candidate = Path.Combine(_sessionsDirectory, RunesvanerSessionFile.Name(_currentDate, nextPart));
+
+        _currentPath = candidate;
+        _appendsSincePrune = 0;
+
+        // The file just rotated out of is no longer the active one, so this pass may delete it and bring the
+        // capture back inside the budget at once.
+        Prune(candidate);
+    }
+
+    private void Prune(string? currentPath)
     {
         if (_retentionDays <= 0 && _maxStorageBytes <= 0)
         {
             return;
         }
 
+        var files = RunesvanerSessionFile.Order(EnumerateSessionFiles()).ToArray();
+
         if (_retentionDays > 0)
         {
             var cutoff = _currentDate.AddDays(-_retentionDays);
 
-            foreach (var file in EnumerateSessionFiles())
+            foreach (var file in files)
             {
-                if (TryParseDate(file, out var date) && date < cutoff)
+                if (IsExpired(file, cutoff) && !string.Equals(file, currentPath, StringComparison.Ordinal))
                 {
                     TryDelete(file);
                 }
@@ -257,9 +365,6 @@ public sealed class JsonlRunesvanerStore : IRunesvanerStore
             return;
         }
 
-        var files = EnumerateSessionFiles()
-            .OrderBy(path => path, StringComparer.Ordinal)
-            .ToArray();
         var total = files.Sum(Length);
 
         foreach (var file in files)
@@ -269,7 +374,8 @@ public sealed class JsonlRunesvanerStore : IRunesvanerStore
                 break;
             }
 
-            if (string.Equals(file, currentPath, StringComparison.Ordinal))
+            if (string.Equals(file, currentPath, StringComparison.Ordinal)
+                || string.Equals(file, _lastWrittenPath, StringComparison.Ordinal))
             {
                 continue;
             }
@@ -279,6 +385,35 @@ public sealed class JsonlRunesvanerStore : IRunesvanerStore
             {
                 total -= length;
             }
+        }
+
+        // The active file is left alone even when it is what puts the capture over budget, because
+        // docs/03-prd.md AC-051 asks for exactly that: "the oldest sessions are deleted and the currently active
+        // session is not deleted". Reachability comes from rotation instead.
+    }
+
+    /// <summary>
+    /// Reports whether a day file is past the retention window, falling back to its write time when the name is
+    /// not a date this store produced.
+    /// </summary>
+    /// <remarks>
+    /// A file whose name cannot be parsed used to be invisible to retention forever, leaving a capture that could
+    /// not be emptied by any amount of configured expiry. Its timestamp is the only age signal available.
+    /// </remarks>
+    private bool IsExpired(string file, DateOnly cutoff)
+    {
+        if (TryParseDate(file, out var date))
+        {
+            return date < cutoff;
+        }
+
+        try
+        {
+            return DateOnly.FromDateTime(new FileInfo(file).LastWriteTimeUtc) < cutoff;
+        }
+        catch (IOException)
+        {
+            return false;
         }
     }
 
@@ -294,12 +429,7 @@ public sealed class JsonlRunesvanerStore : IRunesvanerStore
         => Directory.EnumerateFiles(_sessionsDirectory, "*.jsonl").ToArray();
 
     private static bool TryParseDate(string path, out DateOnly date)
-        => DateOnly.TryParseExact(
-            Path.GetFileNameWithoutExtension(path),
-            "yyyyMMdd",
-            CultureInfo.InvariantCulture,
-            DateTimeStyles.None,
-            out date);
+        => RunesvanerSessionFile.TryParse(path, out date, out _);
 
     private static long Length(string path)
     {
