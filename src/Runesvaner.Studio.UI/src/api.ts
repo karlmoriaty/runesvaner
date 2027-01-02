@@ -4,6 +4,8 @@ export type Health = {
   status: string;
   version: string;
   dataPath: string;
+  // Comma-separated RunesvanerQueryCapabilities flags reported by /api/health; absent on older servers.
+  capabilities?: string;
 };
 
 export type CostRow = {
@@ -18,6 +20,7 @@ export type CostRow = {
 
 export type RequestRow = {
   requestId: string;
+  parentRequestId?: string | null;
   sessionId: string | null;
   operation: string;
   provider: string | null;
@@ -133,6 +136,7 @@ export type ContentCapture = {
 
 export type RequestDetail = {
   requestId: string;
+  parentRequestId?: string | null;
   operation: string;
   provider: string | null;
   requestModel: string | null;
@@ -149,6 +153,23 @@ export type RequestDetail = {
   cost: CostBreakdown | null;
   stream: StreamStats | null;
   content?: ContentCapture | null;
+};
+
+export type ChildSegment = {
+  kind: string;
+  startOffsetUs: number;
+  durationUs: number;
+};
+
+export type ChildRow = {
+  requestId: string;
+  operation: string;
+  provider: string | null;
+  model: string;
+  startedAtUtc: string;
+  durationUs: number;
+  status: string;
+  segments: ChildSegment[];
 };
 
 export const studioApi = createApi({
@@ -202,8 +223,18 @@ export const studioApi = createApi({
     }),
     getRequest: builder.query<RequestDetail, string>({
       query: (requestId) => `api/requests/${encodeURIComponent(requestId)}`
+    }),
+    getChildren: builder.query<ChildRow[], string>({
+      query: (requestId) => `api/requests/${encodeURIComponent(requestId)}/children`
     })
   })
 });
 
-export const { useGetHealthQuery, useGetCostsQuery, useGetRequestsQuery, useGetRequestQuery, useGetSessionsQuery } = studioApi;
+export const {
+  useGetHealthQuery,
+  useGetCostsQuery,
+  useGetRequestsQuery,
+  useGetRequestQuery,
+  useGetChildrenQuery,
+  useGetSessionsQuery
+} = studioApi;
