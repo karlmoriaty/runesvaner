@@ -7,7 +7,9 @@
 [![CI](https://github.com/karlmoriaty/runesvaner/actions/workflows/ci.yml/badge.svg)](https://github.com/karlmoriaty/runesvaner/actions/workflows/ci.yml)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat)](https://dotnet.microsoft.com/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-c8963e?style=flat)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.3.0--alpha.1-222a33?style=flat)](#status-and-roadmap)
+<!-- status-badges:start -->
+[![Version](https://img.shields.io/badge/version-0.3.0--alpha.2-222a33?style=flat)](#status-and-roadmap)
+<!-- status-badges:end -->
 [![Docs](https://img.shields.io/badge/docs-online-222a33?style=flat)](https://karlmoriaty.github.io/runesvaner/)
 
 <sub>English · <a href="docs/zh-Hans/README.md">简体中文（legacy）</a></sub>
@@ -20,7 +22,9 @@
 
 **Runesvaner** is an in-process performance and cost profiler for .NET AI applications. It breaks a single LLM call, embedding request, or vector search into an explainable **latency waterfall** and a **cost ledger** — built to stay local-first and to survive Native AOT and trimming.
 
-> **Preview** — version `0.3.0-alpha.1`, 10 packages. M1–M2 are complete and the M3 code scope is implemented. NuGet preview publication is deferred by the owner, so build from source for now.
+<!-- status:start -->
+> **Preview** — version `0.3.0-alpha.2`, 10 packages, 459 test cases. M1–M2 are complete and the M3 code scope is implemented. NuGet preview publication is deferred by the owner, so build from source for now.
+<!-- status:end -->
 
 ## Why Runesvaner
 
@@ -67,7 +71,7 @@ General APM tells you *this span is slow*. Runesvaner tells you *which segment, 
 
 **Requirements:** .NET SDK `10.0.404+` · Windows 10/11 or Linux (macOS is a non-goal) · Node.js 24 for the Studio UI only.
 
-> **No NuGet install yet.** Preview publication is deferred, so reference the projects from a clone. Every packable project in the solution is versioned `0.3.0-alpha.1`.
+> **No NuGet install yet.** Preview publication is deferred, so reference the projects from a clone. Every packable project in the solution is versioned `0.3.0-alpha.2`.
 
 ```bash
 git clone https://github.com/karlmoriaty/runesvaner.git
@@ -176,7 +180,7 @@ Run from source with `dotnet run --project src/Runesvaner.Cli -c Release -- <com
 
 | Command | Purpose |
 | --- | --- |
-| `report` | Print a summary of captured requests (default). |
+| `report` | Print a summary of captured requests (default); `--tree` nests child requests under their parent. |
 | `doctor` | Check the data directory, capture backend, and record count. |
 | `costs` | Aggregate captured cost by provider and model. |
 | `pricing validate --builtin` / `--path <file>` | Validate a price table. |
@@ -201,11 +205,13 @@ npm run build --prefix src/Runesvaner.Studio.UI
 dotnet run --project src/Runesvaner.Studio -c Release
 ```
 
-Studio binds to `127.0.0.1` on a random port and prints a one-time URL containing a local token. It is read-only, loopback-only, and never serves prompt or completion content. It includes a cost ledger, latency waterfall, request detail, session browser, compare view, status/model/time filters, and JSON export. See the [Studio README](src/Runesvaner.Studio/README.md).
+Studio binds to `127.0.0.1` on a random port and prints a one-time URL containing a local token. It is read-only, loopback-only, and never serves prompt or completion content. It includes a cost ledger, latency waterfall, agent child tree, request detail, session browser, compare view, status/model/time filters, and JSON export. See the [Studio README](src/Runesvaner.Studio/README.md).
 
 ## Packages
 
-Ten packable libraries, all targeting `net10.0`. The CLI and Studio are applications in this repository, not packages.
+<!-- packages:start -->
+10 packable libraries, all targeting `net10.0`. The CLI and Studio are applications in this repository, not packages.
+<!-- packages:end -->
 
 | Package | Role |
 | --- | --- |
@@ -271,12 +277,12 @@ Readable online at **[karlmoriaty.github.io/runesvaner](https://karlmoriaty.gith
 | --- | --- |
 | **Design** | [Project charter](docs/00-project-charter.md) · [Market research](docs/01-market-research.md) · [Problem and personas](docs/02-problem-and-personas.md) · [PRD](docs/03-prd.md) · [UI/UX design](docs/04-ux-and-visual-design.md) · [Technical design](docs/05-technical-design.md) · [Observability model](docs/06-observability-model.md) · [Public API design](docs/07-api-design.md) · [Native AOT strategy](docs/08-native-aot-strategy.md) · [Security and privacy](docs/09-security-privacy.md) |
 | **Examples** | [Console](docs/20-example-console.md) · [RAG pipeline](docs/21-example-rag-pipeline.md) · [Streaming](docs/22-example-streaming.md) · [OpenAI protocol](docs/23-example-openai-protocol.md) · [Semantic Kernel + VectorData](docs/24-example-ecosystem.md) |
-| **Reference** | [Compatibility matrix](docs/25-compatibility-matrix.md) · [Benchmark baseline](docs/benchmarks-baseline.md) · [Pricing data](pricing/README.md) · [OTLP exporter](src/Runesvaner.Exporters.OpenTelemetry/README.md) · [Studio](src/Runesvaner.Studio/README.md) |
+| **Reference** | [Compatibility matrix](docs/25-compatibility-matrix.md) · [Benchmark baseline](docs/benchmarks-baseline.md) · [Pricing data](pricing/README.md) · [Reconcile example](examples/reconcile/README.md) · [OTLP exporter](src/Runesvaner.Exporters.OpenTelemetry/README.md) · [Studio](src/Runesvaner.Studio/README.md) |
 | **Project** | [Roadmap](docs/11-roadmap.md) · [Testing and benchmarks](docs/12-testing-and-benchmarks.md) · [Risk register](docs/13-risk-register.md) · [Decision log](docs/15-decision-log.md) · [Brand naming](docs/16-brand-naming.md) · [Open-source governance](docs/10-open-source-governance.md) · [Maintainers wanted](docs/28-maintainers-wanted.md) · [Full document index](docs/README.md) |
 
 ## Status and roadmap
 
-Current release: **`0.3.0-alpha.1`** (10 packages packed and verified in CI, not yet published to NuGet). CI runs on Windows and Linux: build, tests, RAG capture and report, price-table validation, performance gate, package verification, Studio UI build, docs site build, and Native AOT smoke.
+Current release: **`0.3.0-alpha.2`** (10 packages attached to the GitHub Release, not yet published to NuGet). CI runs on Windows and Linux: build, tests, RAG capture and report, price-table validation, performance gate, API baseline, package verification, Studio UI build, docs site build, and Native AOT smoke.
 
 | Milestone | Theme | Status |
 | --- | --- | --- |

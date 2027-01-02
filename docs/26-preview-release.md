@@ -2,6 +2,11 @@
 
 This runbook is for the repository owner. It does not store or request credentials.
 
+The automated path is `.github/workflows/release.yml`: pushing a `v*` tag, or publishing an existing tag from the
+default branch with `gh workflow run release.yml -f tag=v0.3.0-alpha.2`, builds, tests, packs, and verifies the ten
+packages, publishes to NuGet when the repository secret `NUGET_API_KEY` is configured, and creates or updates the
+GitHub Release with the `.nupkg` assets. The manual steps below remain the fallback.
+
 ## 1. Prerequisites
 
 - A NuGet.org account owned by you, with the `Runesvaner` package ID available.
@@ -13,9 +18,9 @@ This runbook is for the repository owner. It does not store or request credentia
 
 | Check | Command / evidence |
 | --- | --- |
-| Tests | `dotnet test Runesvaner.sln -c Release` → 100 passed |
+| Tests | `dotnet test Runesvaner.sln -c Release` → 459 test cases, 0 failed (3 platform-specific skips on Windows) |
 | Pack | `dotnet pack Runesvaner.sln -c Release --no-build -o artifacts/packages` |
-| Package count | 10 packages, version `0.3.0-alpha.1` |
+| Package count | 10 packages, version `0.3.0-alpha.2` |
 | No samples | `Runesvaner.Sample.*.nupkg` must not exist |
 | README + XML | every package contains `README.md` and `lib/net10.0/*.xml` |
 | Consumer smoke | install `Runesvaner.Extensions.DependencyInjection` from the local folder and run a recording |
@@ -41,13 +46,13 @@ order makes the first install experience predictable.
 
     dotnet pack Runesvaner.sln -c Release -o artifacts/packages
 
-    dotnet nuget push artifacts/packages/Runesvaner.Abstractions.0.3.0-alpha.1.nupkg \
+    dotnet nuget push artifacts/packages/Runesvaner.Abstractions.0.3.0-alpha.2.nupkg \
       --api-key <NUGET_API_KEY> \
       --source https://api.nuget.org/v3/index.json
 
 Repeat for each package in the order above. `--skip-duplicate` is safe on retries:
 
-    dotnet nuget push artifacts/packages/<package>.0.3.0-alpha.1.nupkg \
+    dotnet nuget push artifacts/packages/<package>.0.3.0-alpha.2.nupkg \
       --api-key <NUGET_API_KEY> \
       --source https://api.nuget.org/v3/index.json \
       --skip-duplicate
@@ -60,14 +65,14 @@ variable or a password manager prompt:
 
 ## 4. Verify
 
-1. Open each package page on `https://www.nuget.org/packages/<id>/0.3.0-alpha.1`.
+1. Open each package page on `https://www.nuget.org/packages/<id>/0.3.0-alpha.2`.
 2. Check that the README renders and the dependency list matches the repository.
 3. Install from nuget.org into a temporary project:
 
        dotnet new console -o /tmp/runesvaner-smoke
        cd /tmp/runesvaner-smoke
-       dotnet add package Runesvaner.Extensions.DependencyInjection --version 0.3.0-alpha.1
-       dotnet add package Runesvaner.MicrosoftExtensionsAI --version 0.3.0-alpha.1
+       dotnet add package Runesvaner.Extensions.DependencyInjection --version 0.3.0-alpha.2
+       dotnet add package Runesvaner.MicrosoftExtensionsAI --version 0.3.0-alpha.2
        dotnet run
 
    The consumer must resolve `Runesvaner`, `Runesvaner.Abstractions`, and the storage packages
@@ -96,6 +101,6 @@ Indexing can take a few minutes. A 404 immediately after push is normal.
 
 ## 7. Root package decision
 
-D-25 reserved `Runesvaner` as the root package. Publishing `Runesvaner` `0.3.0-alpha.1` also
+D-25 reserved `Runesvaner` as the root package. Publishing `Runesvaner` `0.3.0-alpha.2` also
 claims that ID. If a separate `0.0.1` placeholder was already published, keep it and publish the
 real version normally; NuGet allows the same ID at a higher version.

@@ -257,6 +257,18 @@ app.MapGet("/api/requests/{requestId}/children", async (
         return Results.BadRequest("A request identifier is required.");
     }
 
+    // A store that cannot filter by parent would return whatever it likes here; refusing is the honest
+    // answer, because a partial tree rendered as complete is worse than an explicit "unavailable".
+    if (!queryStore.Capabilities().HasFlag(RunesvanerQueryCapabilities.Filtering))
+    {
+        return Results.Json(
+            new
+            {
+                error = "The attached store does not declare Filtering, so child requests cannot be queried reliably.",
+            },
+            statusCode: StatusCodes.Status501NotImplemented);
+    }
+
     var children = await queryStore.ReadRequestsAsync(filter, cancellationToken);
 
     return Results.Ok(children

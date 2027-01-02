@@ -467,7 +467,7 @@ about it:
   - `GET /api/sessions`
   - `GET /api/requests?session=&model=&status=&minCost=&parent=`
   - `GET /api/requests/{id}`
-  - `GET /api/requests/{id}/children` (one level of an agent tree, oldest first; implemented)
+  - `GET /api/requests/{id}/children` (one level of an agent tree, oldest first; implemented; returns 501 when the attached store does not declare `Filtering`, and Studio withholds the child tree instead of rendering a partial one)
   - `GET /api/costs/summary`
   - `GET /api/health`
   - `POST /api/export` (optional)
@@ -482,7 +482,7 @@ about it:
 | Command | Purpose | Exit code |
 | --- | --- | --- |
 | `runesvaner run -- <cmd>` | Start the application and collect | Child process exit code |
-| `runesvaner report` | Terminal summary | 0/3 |
+| `runesvaner report` | Terminal summary; `--tree` nests child requests under their parent | 0/3 |
 | `runesvaner top` | Slow/expensive ranking | 0/3 |
 | `runesvaner export` | JSONL/OTLP | 0 |
 | `runesvaner open` | Launch Studio | 0 |
