@@ -16,6 +16,7 @@ public sealed class RunesvanerBackgroundStore : IRunesvanerStore, IDisposable
     private readonly TimeSpan _drainBudget;
     private readonly int _capacity;
     private readonly Queue<RunesvanerRequestRecord> _queue = new();
+    private readonly LinkedList<RunesvanerRequestRecord> _degraded = new();
     private readonly object _gate = new();
     private readonly SemaphoreSlim _signal = new(0);
     private readonly CancellationTokenSource _stop = new();
@@ -112,11 +113,31 @@ public sealed class RunesvanerBackgroundStore : IRunesvanerStore, IDisposable
             }
 
             int pending;
+            bool buffered;
             lock (_gate)
             {
-                // A record counted as in flight has left the queue but not the storage stack, so both
-                // counters have to reach zero before a flush may claim the data is durable.
+                // A record counted as in flight has left the queue or the degraded buffer but not the storage
+                // stack, so every counter has to reach zero before a flush may claim the data is durable.
                 pending = _queue.Count + Volatile.Read(ref _outstanding);
+                buffered = _degraded.Count > 0;
+            }
+
+            if (buffered)
+            {
+                // Work parked while the circuit breaker was open can only leave once the window closes. Wake
+                // the pump while we wait, so recovery does not depend on another request arriving.
+                if (!IsDegraded())
+                {
+                    try
+                    {
+                        _signal.Release();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+                }
+
+                pending = Math.Max(pending, 1);
             }
 
             if (pending == 0)
@@ -189,7 +210,10 @@ public sealed class RunesvanerBackgroundStore : IRunesvanerStore, IDisposable
 
         lock (_gate)
         {
-            remaining = [.. _queue];
+            // Degraded-buffer records are older than anything still waiting in the queue: write them first
+            // so shutdown preserves the same order a recovery drain would have produced.
+            remaining = [.. _degraded, .. _queue];
+            _degraded.Clear();
             _queue.Clear();
             _monitor.SetQueueLength(0);
         }
@@ -234,7 +258,18 @@ public sealed class RunesvanerBackgroundStore : IRunesvanerStore, IDisposable
         {
             try
             {
-                await _signal.WaitAsync(cancellationToken).ConfigureAwait(false);
+                var wakeDelay = DegradedWakeDelay();
+
+                if (wakeDelay is null)
+                {
+                    await _signal.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                else if (wakeDelay.Value > TimeSpan.Zero)
+                {
+                    // Bounded wait: if the circuit-breaker window closes while work is parked, wake up and
+                    // drain it even when no new request arrives. A signal still wakes us immediately.
+                    await _signal.WaitAsync(wakeDelay.Value, cancellationToken).ConfigureAwait(false);
+                }
             }
             catch (OperationCanceledException)
             {
@@ -246,6 +281,11 @@ public sealed class RunesvanerBackgroundStore : IRunesvanerStore, IDisposable
                 break;
             }
 
+            if (!IsDegraded())
+            {
+                await DrainDegradedBufferAsync().ConfigureAwait(false);
+            }
+
             if (!TryDequeue(out var record))
             {
                 continue;
@@ -255,37 +295,136 @@ public sealed class RunesvanerBackgroundStore : IRunesvanerStore, IDisposable
             {
                 if (IsDegraded())
                 {
-                    _monitor.RecordDropped(RunesvanerDropReasons.Degraded);
+                    BufferDegraded(record);
                     continue;
                 }
 
-                var started = _timeProvider.GetTimestamp();
-
-                try
-                {
-                    // Deliberately CancellationToken.None: cancelling the pump used to cancel writes that had
-                    // already reached storage, turning an orderly shutdown into lost records.
-                    await _inner.WriteAsync(record, CancellationToken.None).ConfigureAwait(false);
-                    _monitor.RecordWritten(
-                        _timeProvider.GetElapsedTime(started, _timeProvider.GetTimestamp()), _storeName);
-                    Interlocked.Exchange(ref _consecutiveFailures, 0);
-                }
-                catch (Exception)
-                {
-                    _monitor.RecordFailed();
-
-                    if (Interlocked.Increment(ref _consecutiveFailures) >= FailureThreshold)
-                    {
-                        Interlocked.Exchange(
-                            ref _degradedUntilTicks,
-                            _timeProvider.GetUtcNow().Ticks + DegradeDuration.Ticks);
-                    }
-                }
+                await TryWriteAsync(record).ConfigureAwait(false);
             }
             finally
             {
                 Interlocked.Decrement(ref _outstanding);
             }
+        }
+    }
+
+    /// <summary>
+    /// Wait bound for the pump while the degraded buffer holds work: null when there is nothing parked, zero
+    /// once the window has closed, or the time left in the window. Without this the buffer would wait for the
+    /// next request to arrive before it could drain.
+    /// </summary>
+    private TimeSpan? DegradedWakeDelay()
+    {
+        lock (_gate)
+        {
+            if (_degraded.Count == 0)
+            {
+                return null;
+            }
+        }
+
+        var until = Interlocked.Read(ref _degradedUntilTicks);
+        if (until == 0)
+        {
+            return TimeSpan.Zero;
+        }
+
+        var remaining = TimeSpan.FromTicks(until - _timeProvider.GetUtcNow().Ticks);
+        return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+    }
+
+    /// <summary>
+    /// Parks one record while the circuit breaker is open. The buffer shares the queue's configured capacity,
+    /// so a long outage cannot grow memory without bound; overflowing it drops the oldest parked record with
+    /// the distinct <c>degraded</c> reason rather than mislabelling it as an ordinary queue overflow.
+    /// </summary>
+    private void BufferDegraded(RunesvanerRequestRecord record)
+    {
+        lock (_gate)
+        {
+            if (_degraded.Count >= _capacity)
+            {
+                _degraded.RemoveFirst();
+                _monitor.RecordDropped(RunesvanerDropReasons.Degraded);
+            }
+
+            _degraded.AddLast(record);
+        }
+    }
+
+    /// <summary>
+    /// Writes parked records in arrival order once the window has closed. A failed write leaves the record at
+    /// the head of the buffer for a later attempt; the pump only returns to waiting, so a persistently failing
+    /// store cannot spin here.
+    /// </summary>
+    private async Task DrainDegradedBufferAsync()
+    {
+        while (!IsDegraded())
+        {
+            RunesvanerRequestRecord next;
+
+            lock (_gate)
+            {
+                if (_degraded.First is null)
+                {
+                    return;
+                }
+
+                next = _degraded.First.Value;
+                _degraded.RemoveFirst();
+                Interlocked.Increment(ref _outstanding);
+            }
+
+            bool written;
+
+            try
+            {
+                written = await TryWriteAsync(next).ConfigureAwait(false);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _outstanding);
+            }
+
+            if (!written)
+            {
+                lock (_gate)
+                {
+                    _degraded.AddFirst(next);
+                }
+
+                return;
+            }
+        }
+    }
+
+    /// <summary>Writes one record once, updating the circuit breaker and counters on either outcome.</summary>
+    private async Task<bool> TryWriteAsync(RunesvanerRequestRecord record)
+    {
+        var started = _timeProvider.GetTimestamp();
+
+        try
+        {
+            // Deliberately CancellationToken.None: cancelling the pump used to cancel writes that had
+            // already reached storage, turning an orderly shutdown into lost records.
+            await _inner.WriteAsync(record, CancellationToken.None).ConfigureAwait(false);
+            _monitor.RecordWritten(
+                _timeProvider.GetElapsedTime(started, _timeProvider.GetTimestamp()), _storeName);
+            Interlocked.Exchange(ref _consecutiveFailures, 0);
+            return true;
+        }
+        catch (Exception)
+        {
+            _monitor.RecordFailed();
+
+            if (Interlocked.Increment(ref _consecutiveFailures) >= FailureThreshold)
+            {
+                Interlocked.Exchange(
+                    ref _degradedUntilTicks,
+                    _timeProvider.GetUtcNow().Ticks + DegradeDuration.Ticks);
+            }
+
+            return false;
         }
     }
 

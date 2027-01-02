@@ -25,7 +25,11 @@ public static class RunesvanerDropReasons
     /// <summary>The bounded queue was full and the oldest record was evicted.</summary>
     public const string QueueFull = "queue_full";
 
-    /// <summary>Persistence was failing and the writer degraded, discarding work.</summary>
+    /// <summary>
+    /// Persistence was failing, the writer degraded to an in-memory buffer, and that buffer was full, so the
+    /// oldest parked record was evicted. Distinct from <see cref="QueueFull"/>: an ordinary queue overflow
+    /// happens while storage is healthy, this one only while the circuit breaker is open.
+    /// </summary>
     public const string Degraded = "degraded";
 
     /// <summary>The pipeline shut down before the record could be written.</summary>

@@ -88,7 +88,10 @@ public sealed class RunesvanerOptions
     /// <summary>Gets or sets whether writes are funneled through the bounded background writer.</summary>
     public bool EnableBackgroundWriter { get; set; } = true;
 
-    /// <summary>Gets or sets the background writer queue capacity.</summary>
+    /// <summary>
+    /// Gets or sets the background writer queue capacity. While persistence is failing, the writer's bounded
+    /// in-memory buffer shares this bound, so a 30-second circuit-breaker window cannot grow memory without limit.
+    /// </summary>
     public int BackgroundQueueCapacity { get; set; } = 4_096;
 
     /// <summary>Gets or sets how long shutdown waits for persistence before abandoning records.</summary>

@@ -502,7 +502,7 @@ about it:
 | --- | --- | --- |
 | Collector exception | try/catch | Count, continue |
 | Queue full | `Channel.Writer.TryWrite` fails | Drop the oldest, count |
-| Persistence failure | IO exception | Circuit break for 30 s, degrade to memory |
+| Persistence failure | IO exception | Circuit break for 30 s, degrade to a bounded in-memory buffer; drain in order on recovery, overflow counted as `degraded` |
 | Serialization failure | Exception | Drop event, count |
 | Corrupted price table | Validation failure | Use built-in snapshot, warn |
 | Studio port in use | bind fails | Try the next port |
