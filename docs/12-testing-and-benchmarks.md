@@ -126,6 +126,19 @@
 
 ## 5. Contract Tests
 
+### 4.5 Retry and Duplicate Billing Evidence
+
+| Case | Verification |
+| --- | --- |
+| 429 then 200 | `attempt = 2`, `retry_wait` segment spans the gap, `billing.status=not_billed`, no duplicate flag |
+| 5xx then 200 | `attempt = 2`, `billing.status=unknown`, `possibleDuplicateBilling = true` |
+| Two successful calls in one scope | `attempt = 1`: a tool loop must not be counted as a retry |
+| Failure without a retry | `attempt = 1`, no retry flag |
+| Provider request id | `x-request-id` recorded as `provider.requestId` for invoice matching |
+| Requested versus actual backoff | `http.retryAfter` holds the server's requested delay; the `retry_wait` segment holds the interval actually waited |
+| Reconciliation | rows keyed by provider/model/currency; attempts and at-risk counts reported |
+| OTLP | `runesvaner.attempt` attribute and `runesvaner.ai.retries` metric |
+
 ### 5.1 MEAI Version Matrix
 
 | Version line | Status |

@@ -203,8 +203,8 @@ Uses Given / When / Then. `AC-xxx` can be mapped directly in tests.
 ### 4.4 FR-028 Retries
 
 - **AC-030** Given the first request returns 429 and the second succeeds, When the bill is generated, Then `attempt=2` is recorded and the successful cost is counted once.
-- **AC-031** Given the provider bills a failed request, When the response headers or error body indicate it, Then `billing.status=billed` is recorded.
-- **AC-032** Given it cannot be determined whether a failed request was billed, When the bill is generated, Then `billing.status=unknown` is marked, excluded from the total, and surfaced in the report.
+- **AC-031** Given the provider bills a failed request, When the response headers or error body indicate it, Then `billing.status=billed` is recorded. (partial: the transport evidence and the unknown/not-billed split are implemented; reading a billed flag out of provider-specific error bodies is open)
+- **AC-032** Given it cannot be determined whether a failed request was billed, When the bill is generated, Then `billing.status=unknown` is marked, excluded from the total, and surfaced in the report. (implemented: only the completed attempt contributes to `cost.total`, and `runesvaner reconcile` surfaces `AtRisk` per provider/model/currency row)
 
 ### 4.5 FR-031 Streaming
 

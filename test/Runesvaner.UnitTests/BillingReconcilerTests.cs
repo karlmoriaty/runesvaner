@@ -77,4 +77,71 @@ public sealed class BillingReconcilerTests
         new CostBreakdown("USD", null, null, null, null, total, status, "test-1"),
         null,
         null);
+
+    [Fact]
+    public void ReconcileSeparatesCurrenciesAndReportsRetriedAttempts()
+    {
+        var records = new[]
+        {
+            // One logical call that the provider answered twice, the second time successfully.
+            Record("a-1", "openai", "gpt-5", 0.002m, "USD", attempt: 2, duplicate: true),
+            Record("a-2", "openai", "gpt-5", 0.001m, "USD", attempt: 1, duplicate: false),
+
+            // The same model billed in another currency must not be added into the USD row.
+            Record("a-3", "openai", "gpt-5", 0.004m, "EUR", attempt: 1, duplicate: false),
+        };
+
+        var billing = new[]
+        {
+            new RunesvanerBillingLine("openai", "gpt-5", 0.003m, "USD"),
+            new RunesvanerBillingLine("openai", "gpt-5", 0.005m, "EUR"),
+        };
+
+        var report = RunesvanerBillingReconciler.Reconcile(records, billing);
+
+        var usd = Assert.Single(report.Rows, row => row.Currency == "USD");
+        var eur = Assert.Single(report.Rows, row => row.Currency == "EUR");
+
+        Assert.Equal(0.003m, usd.Recorded);
+        Assert.Equal(0.000m, usd.Difference);
+        Assert.Equal(2, usd.Requests);
+        Assert.Equal(3, usd.Attempts);
+        Assert.Equal(1, usd.DuplicateBillingRisk);
+        // The EUR row carries only the EUR bill; summing the two currencies would be meaningless.
+        Assert.Equal(0.004m, eur.Recorded);
+        Assert.Equal(0.005m, eur.Billed);
+        Assert.Equal(-0.001m, eur.Difference);
+        Assert.Equal("USD", usd.Currency);
+
+        Assert.Equal(4, report.AttemptsTotal);
+        Assert.Equal(1, report.DuplicateBillingRiskTotal);
+    }
+
+    private static RunesvanerRequestRecord Record(
+        string id,
+        string provider,
+        string model,
+        decimal amount,
+        string currency,
+        int attempt,
+        bool duplicate) => new(
+        "runesvaner.request.v1",
+        id,
+        "Chat",
+        provider,
+        model,
+        model,
+        new DateTimeOffset(2026, 11, 28, 12, 0, 0, TimeSpan.Zero),
+        1_000,
+        null,
+        "Ok",
+        new RunesvanerUsage(100, 50, null, null, UsageSource.Provider),
+        [],
+        null,
+        new CostBreakdown(currency, amount, 0m, 0m, null, amount, CostStatus.Known, "v1", $"{provider}/{model}"),
+        null,
+        "session-reconcile",
+        null,
+        attempt,
+        duplicate);
 }

@@ -26,6 +26,8 @@ export type RequestRow = {
   durationUs: number;
   ttftUs: number | null;
   status: string;
+  attempt: number;
+  possibleDuplicateBilling: boolean;
   cost: number | null;
   costStatus: string;
 };
@@ -123,6 +125,8 @@ export type RequestDetail = {
   durationUs: number;
   ttftUs: number | null;
   status: string;
+  attempt: number;
+  possibleDuplicateBilling: boolean;
   usage: Usage | null;
   segments: Segment[];
   tags: Record<string, string> | null;

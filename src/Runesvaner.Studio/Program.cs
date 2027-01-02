@@ -169,6 +169,8 @@ app.MapGet("/api/requests", async (
         record.DurationUs,
         record.TtftUs,
         record.Status,
+        record.Attempt,
+        record.PossibleDuplicateBilling,
         Cost = record.Cost?.Total,
         CostStatus = record.Cost?.Status.ToString() ?? "None"
     });

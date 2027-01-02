@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 
 namespace Runesvaner.Http;
 
@@ -126,6 +128,10 @@ public sealed class RunesvanerHttpHandler : DelegatingHandler
         var handlerStart = Stopwatch.GetTimestamp();
         var handlerOffsetUs = RunesvanerRequestContext.ElapsedMicroseconds(handlerStart);
 
+        // A second send on the same scope means the previous attempt failed and the client retried, which is
+        // the only reliable place to see it: SDK retry policies are invisible to the decorators.
+        RecordRetryEvidence(recorderRequest, handlerOffsetUs);
+
         recorderRequest.RecordSegment(new RunesvanerSegment(
             SegmentKind.Queue,
             0,
@@ -150,6 +156,8 @@ public sealed class RunesvanerHttpHandler : DelegatingHandler
 
         var headersTimestamp = Stopwatch.GetTimestamp();
         var headersOffsetUs = RunesvanerRequestContext.ElapsedMicroseconds(headersTimestamp);
+
+        ObserveAttempt(recorderRequest, response, headersOffsetUs, headersTimestamp);
 
         if (uploadStart != 0 && uploadEnd != 0)
         {
@@ -204,6 +212,113 @@ public sealed class RunesvanerHttpHandler : DelegatingHandler
 
         return response;
     }
+
+    /// <summary>
+    /// Watches each transport attempt inside the active scope: the status that made the client retry, the
+    /// delay it asked for, and the identifier needed to reconcile the same call on a provider invoice.
+    /// </summary>
+    private static void ObserveAttempt(
+        IRunesvanerRequest request,
+        HttpResponseMessage response,
+        long attemptOffsetUs,
+        long attemptTimestamp)
+    {
+        if (TryReadHeader(response.Headers, ProviderRequestIdHeaders, out var requestId))
+        {
+            request.RecordTagIfSupported("provider.requestId", requestId);
+        }
+
+        if (!HttpAttempts.IsRetryableFailure(response.StatusCode))
+        {
+            FailedAttempts.Remove(request);
+            return;
+        }
+
+        var status = (int)response.StatusCode;
+
+        var attempt = new FailedAttempt(
+            status,
+            attemptOffsetUs,
+            attemptTimestamp,
+            response.Headers.RetryAfter?.Delta);
+
+        // A conditional weak table ties the pending failure to the scope that produced it and drops the
+        // entry once the scope is collected, so an abandoned request cannot leak transport state.
+        // Replace rather than update: only the last failed attempt of a scope can become a retry.
+        FailedAttempts.Remove(request);
+        FailedAttempts.Add(request, attempt);
+    }
+
+    private static void RecordRetryEvidence(IRunesvanerRequest request, long retryOffsetUs)
+    {
+        if (!FailedAttempts.TryGetValue(request, out var failed))
+        {
+            return;
+        }
+
+        FailedAttempts.Remove(request);
+
+        var waited = TimeSpan.FromTicks(
+            Math.Max(0, (retryOffsetUs - failed.OffsetUs) * 10));
+
+        request.RecordRetryIfSupported(
+            failed.StatusCode,
+            failed.RetryAfter,
+            waited,
+            failed.OffsetUs,
+            // A 429 means the provider rejected the request before running the model; a 5xx or a timeout
+            // happened after inference may have started, so the retry has to be treated as double billing.
+            failed.ProbablyBilled);
+    }
+
+    private static bool TryReadHeader(
+        HttpHeaders headers,
+        string[] names,
+        out string value)
+    {
+        foreach (var name in names)
+        {
+            if (headers.TryGetValues(name, out var values))
+            {
+                foreach (var candidate in values)
+                {
+                    if (!string.IsNullOrWhiteSpace(candidate))
+                    {
+                        value = candidate;
+                        return true;
+                    }
+                }
+            }
+        }
+
+        value = string.Empty;
+        return false;
+    }
+
+    private sealed record FailedAttempt(
+        int StatusCode,
+        long OffsetUs,
+        long Timestamp,
+        TimeSpan? RetryAfter)
+    {
+        /// <summary>Gets whether a retry of this attempt must be counted as possible double billing.</summary>
+        public bool ProbablyBilled => HttpAttempts.ProbablyBilled(StatusCode);
+    }
+
+    private static readonly ConditionalWeakTable<IRunesvanerRequest, FailedAttempt> FailedAttempts = new();
+
+    private static readonly string[] ProviderRequestIdHeaders =
+    [
+        "x-request-id",
+        "request-id",
+        "x-ms-request-id",
+        "x-ms-correlation-request-id",
+        "x-amzn-requestid",
+        "x-openscience-request-id",
+        "ms-azureopenai-request-id",
+        "anthropic-request-id",
+        "x-railway-request-id",
+    ];
 
     private sealed class MeasuringContent : HttpContent
     {

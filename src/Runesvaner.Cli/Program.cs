@@ -389,19 +389,32 @@ static int Reconcile(string[] args)
         Console.WriteLine($"Billing reconciliation: {report.Rows.Count} provider/model pair(s)");
         Console.WriteLine($"Threshold: {threshold.ToString("F1", CultureInfo.InvariantCulture)}%");
         Console.WriteLine();
-        Console.WriteLine("Provider          Model                 Recorded      Billed   Difference    Diff %");
+        Console.WriteLine(
+            "Provider          Model                 Currency    Recorded      Billed   Difference    Diff %  Calls  Attempts  AtRisk");
 
         foreach (var row in report.Rows)
         {
             Console.WriteLine(
-                $"{row.Provider,-16}  {row.Model,-20}  {row.Recorded.ToString("F6", CultureInfo.InvariantCulture),10}  {row.Billed.ToString("F6", CultureInfo.InvariantCulture),10}  {row.Difference.ToString("F6", CultureInfo.InvariantCulture),10}  {row.DifferencePercent.ToString("F2", CultureInfo.InvariantCulture),7}");
+                $"{row.Provider,-16}  {row.Model,-20}  {row.Currency,-9}  {row.Recorded.ToString("F6", CultureInfo.InvariantCulture),10}  {row.Billed.ToString("F6", CultureInfo.InvariantCulture),10}  {row.Difference.ToString("F6", CultureInfo.InvariantCulture),10}  {row.DifferencePercent.ToString("F2", CultureInfo.InvariantCulture),7}  {row.Requests,5}  {row.Attempts,8}  {row.DuplicateBillingRisk,6}");
         }
 
         Console.WriteLine();
+
+        // The grand totals add across rows, so they only carry a currency when every row shares one.
+        var currency = report.Rows.Select(row => row.Currency).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var unit = currency.Length <= 1 ? (currency.FirstOrDefault() ?? "USD") : "mixed";
+
         Console.WriteLine(
-            $"Recorded: {report.RecordedTotal.ToString("F6", CultureInfo.InvariantCulture)} USD; " +
-            $"Billed: {report.BilledTotal.ToString("F6", CultureInfo.InvariantCulture)} USD; " +
-            $"Difference: {report.DifferenceTotal.ToString("F6", CultureInfo.InvariantCulture)} USD");
+            $"Recorded: {report.RecordedTotal.ToString("F6", CultureInfo.InvariantCulture)} {unit}; " +
+            $"Billed: {report.BilledTotal.ToString("F6", CultureInfo.InvariantCulture)} {unit}; " +
+            $"Difference: {report.DifferenceTotal.ToString("F6", CultureInfo.InvariantCulture)} {unit}");
+
+        if (report.DuplicateBillingRiskTotal > 0)
+        {
+            Console.WriteLine(
+                $"Retried calls that may have been billed twice: {report.DuplicateBillingRiskTotal} " +
+                $"({report.AttemptsTotal} transport attempts in total)");
+        }
 
         var withinTolerance = report.WithinTolerance(threshold);
         Console.WriteLine(withinTolerance ? "Result: within tolerance" : "Result: exceeds tolerance");
