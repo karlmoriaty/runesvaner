@@ -4,7 +4,8 @@ namespace Runesvaner.Storage.Jsonl;
 public sealed class JsonlRunesvanerQueryStore
     : IRunesvanerQueryStore,
         IRunesvanerCapabilityAwareQueryStore,
-        IRunesvanerStreamingQueryStore
+        IRunesvanerStreamingQueryStore,
+        IRunesvanerOpenInfo
 {
     private readonly string _directory;
     private readonly IRunesvanerReadObserver? _readObserver;
@@ -20,6 +21,15 @@ public sealed class JsonlRunesvanerQueryStore
         _directory = Path.GetFullPath(directory);
         _readObserver = readObserver;
     }
+
+    /// <inheritdoc />
+    public string OpenMode => "read-only";
+
+    /// <inheritdoc />
+    public bool IsReadOnly => true;
+
+    /// <inheritdoc />
+    public IReadOnlyList<string> MissingDerivedColumns => [];
 
     /// <summary>
     /// Gets the capabilities. Predicates, cost bounds, and the cursor are honoured, but ordering across daily

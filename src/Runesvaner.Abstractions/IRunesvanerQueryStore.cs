@@ -58,3 +58,28 @@ public sealed record RunesvanerSessionSummary(
     decimal TotalCost,
     string[] Models,
     string[] Providers);
+
+/// <summary>
+/// Optional disclosure of how a capture was opened. A tool that reads a file somebody else sent has to be able
+/// to say whether it might have changed it, and "we opened it read-only" is only reassuring if the reader can
+/// tell that the attempt succeeded rather than quietly taking a writable path instead
+/// (docs/05-technical-design.md §10 states Studio does not write session files, and
+/// docs/09-security-privacy.md §7 says an untrusted file is opened read-only.)
+/// </summary>
+public interface IRunesvanerOpenInfo
+{
+    /// <summary>
+    /// Gets how the capture is open: <c>read-only</c>, <c>query-only</c> (writable handle, writes refused by the
+    /// engine), or <c>read-write</c>.
+    /// </summary>
+    string OpenMode { get; }
+
+    /// <summary>Gets whether this connection can modify the capture.</summary>
+    bool IsReadOnly { get; }
+
+    /// <summary>
+    /// Gets the derived columns the file does not have yet, so filters over them are applied in memory rather
+    /// than pushed into SQL.
+    /// </summary>
+    IReadOnlyList<string> MissingDerivedColumns { get; }
+}

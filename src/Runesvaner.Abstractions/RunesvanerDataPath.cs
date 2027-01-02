@@ -114,6 +114,45 @@ public static class RunesvanerDataPath
     }
 
     /// <summary>
+    /// Checks only the shapes that make a path unsafe to name at all, without judging whether the directory may
+    /// have its permissions changed. Use it for a capture being opened to read: an attachment sitting in a
+    /// downloaded folder is a perfectly good thing to report on, and refusing that would make the read-only path
+    /// no more usable than the writable one.
+    /// </summary>
+    /// <param name="configured">The path as configured.</param>
+    /// <param name="setting">Where the value came from, for the error message.</param>
+    /// <returns>The absolute path.</returns>
+    /// <exception cref="InvalidOperationException">The path traverses upward or names a device namespace.</exception>
+    public static string ValidateRootShapeOnly(string? configured, string setting)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(setting);
+
+        if (string.IsNullOrWhiteSpace(configured))
+        {
+            throw new InvalidOperationException(
+                $"{setting} is empty. A capture path must name a directory.");
+        }
+
+        if (HasTraversal(configured))
+        {
+            throw new InvalidOperationException(
+                $"{setting} = \"{configured}\" contains a parent-directory segment. Capture paths must be given "
+                + "as a concrete directory (docs/09-security-privacy.md §5 rejects \"..\").");
+        }
+
+        var full = Path.GetFullPath(configured);
+
+        if (IsRoot(full) || IsDeviceOrUncPath(full))
+        {
+            throw new InvalidOperationException(
+                $"{setting} = \"{full}\" is a filesystem root, device namespace, or UNC path, and cannot hold a "
+                + "capture.");
+        }
+
+        return full;
+    }
+
+    /// <summary>
     /// Returns whether a directory already holds a capture, by either backend.
     /// </summary>
     /// <param name="directory">The directory to inspect.</param>

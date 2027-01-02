@@ -58,7 +58,10 @@ if (RunesvanerCaptureSources.HasSqliteDatabase(dataPath))
 {
     try
     {
-        var sqliteStore = new SqliteRunesvanerStore(databasePath, readObserver: readAudit);
+        // Studio reads. Opening this as a writer would migrate a capture it was only asked to show - a schema
+        // version bump cannot be undone by whoever sent the file. 05 §10 is the Studio rule this honors; a capture
+        // attached to a bug report is exactly the foreign file it speaks of.
+        var sqliteStore = SqliteRunesvanerStore.OpenForReading(databasePath, readAudit);
         ownedQueryStore = sqliteStore;
         queryStore = sqliteStore;
     }
@@ -82,6 +85,10 @@ if (ownedQueryStore is not null)
 {
     app.Lifetime.ApplicationStopping.Register(ownedQueryStore.Dispose);
 }
+
+// Reported by whichever store was resolved. A third-party IRunesvanerQueryStore need not implement the
+// disclosure, and the health endpoint then says "unknown" rather than implying a guarantee nobody made.
+IRunesvanerOpenInfo? disclosure = queryStore as IRunesvanerOpenInfo;
 
 app.Use(async (context, next) =>
 {
@@ -133,6 +140,11 @@ app.MapGet("/api/health", () => Results.Ok(new
     // What the attached store really honours. A custom store that ignores a predicate would otherwise show
     // up as a quietly wrong subset in the UI.
     capabilities = queryStore.Capabilities().ToString(),
+
+    // How the capture was actually opened. read-only means nothing in the file changed; query-only means the
+    // read-only attempt could not initialize the write-ahead log, so the engine refuses writes instead.
+    openMode = disclosure?.OpenMode ?? "unknown",
+    missingDerivedColumns = disclosure?.MissingDerivedColumns ?? Array.Empty<string>(),
 
     // What the reader threw away, counted by the bound each record broke. A cost figure or a request count
     // computed over a capture that lost rows is a number over a subset, and the UI has to be able to say so
