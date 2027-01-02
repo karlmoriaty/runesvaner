@@ -613,3 +613,98 @@
   margin-top: 6px;
   text-align: right;
 }
+
+.treeList {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.treeRow {
+  display: grid;
+  grid-template-columns: 22px minmax(150px, 220px) 1fr 72px 56px;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #1b222b;
+  background: #0d1116;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.treeRow:hover,
+.treeRow:focus-visible {
+  border-color: #33404d;
+  outline: none;
+}
+
+.treeConnector {
+  color: #6b7785;
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 11px;
+}
+
+.treeLabel {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  color: #e8ecf1;
+  font-size: 12px;
+}
+
+.treeModel {
+  overflow: hidden;
+  color: #9aa6b2;
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.treeTrack {
+  position: relative;
+  display: block;
+  height: 12px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #151a20;
+}
+
+.treeChild {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 3px;
+  background: #2a3440;
+}
+
+.treeDuration {
+  color: #e8ecf1;
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.treeStatus {
+  color: #6b7785;
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 10px;
+  text-align: right;
+  text-transform: uppercase;
+}
+
+.treeNotice {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid #33404d;
+  border-left: 2px solid #c8963e;
+  background: #161b22;
+  color: #9aa6b2;
+  font-size: 12px;
+}

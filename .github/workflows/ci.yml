@@ -193,6 +193,9 @@ jobs:
           cache: npm
           cache-dependency-path: docs-site/package-lock.json
 
+      - name: Check generated status blocks
+        run: node scripts/generate-status.mjs --check
+
       - name: Install site dependencies
         run: npm ci --prefix docs-site
 

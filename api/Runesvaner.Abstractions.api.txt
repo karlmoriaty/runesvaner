@@ -3,6 +3,7 @@
   ctor public ()
   ctor public (Runesvaner.RequestStatus Status, System.Int64 DurationUs, System.Nullable<System.Int64> TtftUs, System.Int32 Attempt, System.String ResponseModel, Runesvaner.RunesvanerStreamStats Stream, Runesvaner.RunesvanerRateLimit RateLimit)
   ctor public (Runesvaner.RunesvanerOperation Operation, System.String Provider, System.String RequestModel, System.String Endpoint, System.Collections.Generic.IReadOnlyDictionary<System.String, System.String> Tags, System.String ParentRequestId)
+  ctor public (Runesvaner.RunesvanerRequestRecord Record, System.Collections.Generic.IReadOnlyList<Runesvaner.RunesvanerRequestTreeNode> Children)
   ctor public (Runesvaner.SegmentKind Kind, System.Int64 StartOffsetUs, System.Int64 DurationUs, System.Boolean Estimated, Runesvaner.SegmentMeasurement Measurement, System.Int32 Lane)
   ctor public (System.Collections.Generic.IEnumerable<System.String> requestHeaders, System.Collections.Generic.IEnumerable<System.String> responseHeaders, System.Int32 maxValues, System.Int32 maxValueLength, Runesvaner.IRunesvanerContentRedactor redactor)
   ctor public (System.Int32 PromptLength, System.String PromptHash, System.String Prompt, System.Int32 ResponseLength, System.String ResponseHash, System.String Response, System.String RedactorVersion, System.Boolean PromptTruncated, System.Boolean ResponseTruncated)
@@ -101,6 +102,7 @@
   method public Runesvaner.RunesvanerRateLimit <Clone>$()
   method public Runesvaner.RunesvanerRateLimitField <Clone>$()
   method public Runesvaner.RunesvanerRequestRecord <Clone>$()
+  method public Runesvaner.RunesvanerRequestTreeNode <Clone>$()
   method public Runesvaner.RunesvanerSessionSummary <Clone>$()
   method public Runesvaner.RunesvanerStreamStats <Clone>$()
   method public System.Boolean Equals(Runesvaner.CostBreakdown other)
@@ -122,6 +124,7 @@
   method public System.Boolean Equals(Runesvaner.RunesvanerRequestInfo other)
   method public System.Boolean Equals(Runesvaner.RunesvanerRequestRecord other)
   method public System.Boolean Equals(Runesvaner.RunesvanerRequestResult other)
+  method public System.Boolean Equals(Runesvaner.RunesvanerRequestTreeNode other)
   method public System.Boolean Equals(Runesvaner.RunesvanerSegment other)
   method public System.Boolean Equals(Runesvaner.RunesvanerSegmentTotals other)
   method public System.Boolean Equals(Runesvaner.RunesvanerSessionSummary other)
@@ -142,6 +145,7 @@
   method public System.String[] ResponseNames()
   method public System.Void Deconstruct(out Runesvaner.RequestStatus Status, out System.Int64 DurationUs, out System.Nullable<System.Int64> TtftUs, out System.Int32 Attempt, out System.String ResponseModel, out Runesvaner.RunesvanerStreamStats Stream, out Runesvaner.RunesvanerRateLimit RateLimit)
   method public System.Void Deconstruct(out Runesvaner.RunesvanerOperation Operation, out System.String Provider, out System.String RequestModel, out System.String Endpoint, out System.Collections.Generic.IReadOnlyDictionary<System.String, System.String> Tags, out System.String ParentRequestId)
+  method public System.Void Deconstruct(out Runesvaner.RunesvanerRequestRecord Record, out System.Collections.Generic.IReadOnlyList<Runesvaner.RunesvanerRequestTreeNode> Children)
   method public System.Void Deconstruct(out Runesvaner.SegmentKind Kind, out System.Int64 StartOffsetUs, out System.Int64 DurationUs, out System.Boolean Estimated, out Runesvaner.SegmentMeasurement Measurement, out System.Int32 Lane)
   method public System.Void Deconstruct(out System.Int32 PromptLength, out System.String PromptHash, out System.String Prompt, out System.Int32 ResponseLength, out System.String ResponseHash, out System.String Response, out System.String RedactorVersion, out System.Boolean PromptTruncated, out System.Boolean ResponseTruncated)
   method public System.Void Deconstruct(out System.Int64 CoveredUs, out System.Int64 OverlapUs, out System.Int64 ResidualUs, out System.Int64 ExcessUs, out System.Collections.Generic.IReadOnlyList<Runesvaner.RunesvanerSegment> Gaps, out System.Collections.Generic.IReadOnlyList<Runesvaner.RunesvanerSegment> Overlaps)
@@ -217,6 +221,7 @@
   method public static System.Boolean op_Equality(Runesvaner.RunesvanerRequestInfo left, Runesvaner.RunesvanerRequestInfo right)
   method public static System.Boolean op_Equality(Runesvaner.RunesvanerRequestRecord left, Runesvaner.RunesvanerRequestRecord right)
   method public static System.Boolean op_Equality(Runesvaner.RunesvanerRequestResult left, Runesvaner.RunesvanerRequestResult right)
+  method public static System.Boolean op_Equality(Runesvaner.RunesvanerRequestTreeNode left, Runesvaner.RunesvanerRequestTreeNode right)
   method public static System.Boolean op_Equality(Runesvaner.RunesvanerSegment left, Runesvaner.RunesvanerSegment right)
   method public static System.Boolean op_Equality(Runesvaner.RunesvanerSegmentTotals left, Runesvaner.RunesvanerSegmentTotals right)
   method public static System.Boolean op_Equality(Runesvaner.RunesvanerSessionSummary left, Runesvaner.RunesvanerSessionSummary right)
@@ -242,6 +247,7 @@
   method public static System.Boolean op_Inequality(Runesvaner.RunesvanerRequestInfo left, Runesvaner.RunesvanerRequestInfo right)
   method public static System.Boolean op_Inequality(Runesvaner.RunesvanerRequestRecord left, Runesvaner.RunesvanerRequestRecord right)
   method public static System.Boolean op_Inequality(Runesvaner.RunesvanerRequestResult left, Runesvaner.RunesvanerRequestResult right)
+  method public static System.Boolean op_Inequality(Runesvaner.RunesvanerRequestTreeNode left, Runesvaner.RunesvanerRequestTreeNode right)
   method public static System.Boolean op_Inequality(Runesvaner.RunesvanerSegment left, Runesvaner.RunesvanerSegment right)
   method public static System.Boolean op_Inequality(Runesvaner.RunesvanerSegmentTotals left, Runesvaner.RunesvanerSegmentTotals right)
   method public static System.Boolean op_Inequality(Runesvaner.RunesvanerSessionSummary left, Runesvaner.RunesvanerSessionSummary right)
@@ -250,6 +256,7 @@
   method public static System.Boolean op_Inequality(Runesvaner.RunesvanerUsage left, Runesvaner.RunesvanerUsage right)
   method public static System.Collections.Generic.IAsyncEnumerable<Runesvaner.RunesvanerRequestRecord> ReadAllMatchingAsync(Runesvaner.IRunesvanerQueryStore store, Runesvaner.RunesvanerQueryFilter filter, System.Threading.CancellationToken cancellationToken)
   method public static System.Collections.Generic.IReadOnlyDictionary<System.String, System.String> RedactHeaders(System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<System.String, System.String>> headers)
+  method public static System.Collections.Generic.IReadOnlyList<Runesvaner.RunesvanerRequestTreeNode> Build(System.Collections.Generic.IEnumerable<Runesvaner.RunesvanerRequestRecord> records)
   method public static System.Collections.Generic.IReadOnlyList<Runesvaner.RunesvanerSegment> Derive(System.Collections.Generic.IReadOnlyList<Runesvaner.RunesvanerSegment> segments, System.Int64 durationUs)
   method public static System.String Hash(System.String text, System.String salt)
   method public static System.String Hash(System.String value, System.String salt)
@@ -284,6 +291,7 @@
   property Runesvaner.RunesvanerPricingJsonContext Default { get:public }
   property Runesvaner.RunesvanerQueryCapabilities Capabilities { get:public }
   property Runesvaner.RunesvanerRateLimit RateLimit { get:public, set:public }
+  property Runesvaner.RunesvanerRequestRecord Record { get:public, set:public }
   property Runesvaner.RunesvanerSecretRedactor Shared { get:public }
   property Runesvaner.RunesvanerSegment[] Segments { get:public, set:public }
   property Runesvaner.RunesvanerStreamStats Stream { get:public, set:public }
@@ -311,6 +319,7 @@
   property System.Collections.Generic.IReadOnlyDictionary<System.String, System.String> Tags { get:public, set:public }
   property System.Collections.Generic.IReadOnlyList<Runesvaner.PriceTier> Tiers { get:public, set:public }
   property System.Collections.Generic.IReadOnlyList<Runesvaner.RunesvanerRateLimitField> Fields { get:public, set:public }
+  property System.Collections.Generic.IReadOnlyList<Runesvaner.RunesvanerRequestTreeNode> Children { get:public, set:public }
   property System.Collections.Generic.IReadOnlyList<Runesvaner.RunesvanerSegment> Gaps { get:public, set:public }
   property System.Collections.Generic.IReadOnlyList<Runesvaner.RunesvanerSegment> Overlaps { get:public, set:public }
   property System.Collections.Generic.IReadOnlyList<System.String> MissingDerivedColumns { get:public }
@@ -522,6 +531,8 @@ type Runesvaner.RunesvanerRejectReason :  enum implements System.IComparable, Sy
 type Runesvaner.RunesvanerRequestInfo :  struct implements System.IEquatable<Runesvaner.RunesvanerRequestInfo>
 type Runesvaner.RunesvanerRequestRecord : sealed class implements System.IEquatable<Runesvaner.RunesvanerRequestRecord>
 type Runesvaner.RunesvanerRequestResult :  struct implements System.IEquatable<Runesvaner.RunesvanerRequestResult>
+type Runesvaner.RunesvanerRequestTreeNode : sealed class implements System.IEquatable<Runesvaner.RunesvanerRequestTreeNode>
+type Runesvaner.RunesvanerRequestTrees : static class
 type Runesvaner.RunesvanerSecretRedactor : sealed class implements Runesvaner.IRunesvanerContentRedactor
 type Runesvaner.RunesvanerSegment :  struct implements System.IEquatable<Runesvaner.RunesvanerSegment>
 type Runesvaner.RunesvanerSegmentDerivation : static class
