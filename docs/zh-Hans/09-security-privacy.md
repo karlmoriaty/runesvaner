@@ -92,10 +92,21 @@
 - `x-amz-security-token`
 - `x-goog-api-key`
 
-规则：
+规则（已实现：`RunesvanerHeaderPolicy`、`RunesvanerHttpHandler`）：
 
-- 白名单优先于黑名单：只采集明确允许的头。
-- 若用户自定义 header 采集，必须显式配置，并在文档中警告。
+- 只采集白名单里明确列出的 header。`RunesvanerOptions.CollectRequestHeaders` 与 `CollectResponseHeaders`
+  默认为空，因此默认配置不会写入任何 header tag。
+- 上述黑名单是绝对的，白名单不能越过它。“白名单优先”指的是：一个 header 必须同时通过两道闸门——未列出的
+  永不采集，列出的若在黑名单中也依然不采集。手工构造的 policy 同样无法写入 cookie，因此这条保证不依赖调用方
+  是否经过 DI 注册。
+- 在白名单里写出黑名单名称属于配置错误，`AddRunesvaner` 在启动时直接失败，并在消息里列出这些名称。静默丢弃会让
+  运维人员去诊断一列他以为自己已经采到的数据。
+- 以 `header.request.<name>` 与 `header.response.<name>` 形式存入 tag，名称统一小写。方向必须进名字，因为同一个
+  header 可能在两侧都被列入白名单，单一命名空间会让后写入的一方静默覆盖前一方。tag 不会变成指标 label，因此自
+  定义 header 不会放大 label 基数。
+- 写入前先经 `IRunesvanerContentRedactor` 脱敏，超过 `MaxHeaderValueLength` 会被截断并留下可见标记，含控制字符的
+  值直接拒绝，单个请求最多存 `MaxCapturedHeaders` 个。
+- 请求体与原始 URL 不属于本节：它们分别由内容采集与 endpoint 归一化管控，header 白名单不是绕过它们的途径。
 
 ### 3.4 日志
 

@@ -129,6 +129,32 @@ public static class RunesvanerServiceCollectionExtensions
                 "RunesvanerOptions.MaxCapturedCharacters must be at least 1.");
         }
 
+        if (options.MaxCapturedHeaders < 1)
+        {
+            throw new InvalidOperationException(
+                "RunesvanerOptions.MaxCapturedHeaders must be at least 1.");
+        }
+
+        if (options.MaxHeaderValueLength < 1)
+        {
+            throw new InvalidOperationException(
+                "RunesvanerOptions.MaxHeaderValueLength must be at least 1.");
+        }
+
+        var forbidden = options.BuildHeaderPolicy().FindForbidden();
+
+        if (forbidden.Count > 0)
+        {
+            // Refusing loudly at startup beats quietly dropping the header: an operator who allowlisted
+            // Authorization wants to know the capture refused it, not to discover weeks later that the column
+            // they are diagnosing with is empty. docs/09-security-privacy.md §3.3 keeps the denylist absolute for
+            // exactly this reason - these names carry credentials, and a capture file is shared.
+            throw new InvalidOperationException(
+                $"RunesvanerOptions.CollectRequestHeaders or CollectResponseHeaders names headers on the fixed " +
+                $"denylist, which cannot be collected: {string.Join(", ", forbidden)}. " +
+                "Remove them, or see docs/09-security-privacy.md §3.3 for why they are refused.");
+        }
+
         if (options.ContentCapture == ContentCaptureMode.Full && options.ContentRedactor is null)
         {
             // Full capture stores user-authored text. docs/09-security-privacy.md §3.4 forbids keys and

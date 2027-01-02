@@ -10,16 +10,35 @@ namespace Runesvaner.Http;
 /// <summary>HTTP handler that records queue, connect, upload, provider wait, and generation segments.</summary>
 public sealed class RunesvanerHttpHandler : DelegatingHandler
 {
+    private readonly RunesvanerHeaderPolicy? _headers;
+    private readonly ConditionalWeakTable<IRunesvanerRequest, HeaderBudget> _budgets = new();
+
     /// <summary>Creates a handler with a preconfigured SocketsHttpHandler.</summary>
     public RunesvanerHttpHandler()
-        : this(CreateSocketsHandler())
+        : this(CreateSocketsHandler(), headers: null)
     {
     }
 
     /// <summary>Creates a handler around an existing inner handler.</summary>
+    /// <param name="innerHandler">The transport to wrap.</param>
     public RunesvanerHttpHandler(HttpMessageHandler innerHandler)
+        : this(innerHandler, headers: null)
+    {
+    }
+
+    /// <summary>
+    /// Creates a handler that also stores the headers the supplied policy allows.
+    /// </summary>
+    /// <param name="innerHandler">The transport to wrap.</param>
+    /// <param name="headers">
+    /// Which headers may be stored, or null to store none. Nothing is collected unless a name is listed:
+    /// headers carry credentials and identifiers, and this transport is used by SDKs the caller does not own
+    /// (docs/09-security-privacy.md §3.3).
+    /// </param>
+    public RunesvanerHttpHandler(HttpMessageHandler innerHandler, RunesvanerHeaderPolicy? headers)
         : base(innerHandler)
     {
+        _headers = headers;
     }
 
     /// <summary>Creates a SocketsHttpHandler whose connect callback records DNS and TCP time.</summary>
@@ -150,6 +169,14 @@ public sealed class RunesvanerHttpHandler : DelegatingHandler
                 () => uploadEnd = Stopwatch.GetTimestamp());
         }
 
+        // Asked for before the trace header is added, so what gets stored is what the application sent rather
+        // than what this handler injected into it.
+        CaptureHeaders(
+            recorderRequest,
+            request.Headers,
+            request.Content?.Headers,
+            RunesvanerHeaderDirection.Request);
+
         InjectTraceparent(request);
 
         var response = await base
@@ -160,6 +187,12 @@ public sealed class RunesvanerHttpHandler : DelegatingHandler
         var headersOffsetUs = RunesvanerRequestContext.ElapsedMicroseconds(headersTimestamp);
 
         ObserveAttempt(recorderRequest, response, headersOffsetUs, headersTimestamp);
+
+        CaptureHeaders(
+            recorderRequest,
+            response.Headers,
+            response.Content?.Headers,
+            RunesvanerHeaderDirection.Response);
 
         if (uploadStart != 0 && uploadEnd != 0)
         {
@@ -305,6 +338,69 @@ public sealed class RunesvanerHttpHandler : DelegatingHandler
                 activity.SpanId.ToHexString().ToLowerInvariant(),
                 "-",
                 sampled));
+    }
+
+    /// <summary>
+    /// Stores the allowlisted headers of one message as tags, scrubbed and bounded.
+    /// </summary>
+    private void CaptureHeaders(
+        IRunesvanerRequest scope,
+        HttpHeaders? primary,
+        HttpHeaders? content,
+        RunesvanerHeaderDirection direction)
+    {
+        if (_headers is null or { IsEmpty: true })
+        {
+            return;
+        }
+
+        var budget = _budgets.GetValue(scope, _ => new HeaderBudget(_headers.MaxValues));
+
+        foreach (var source in new[] { primary, content })
+        {
+            if (source is null)
+            {
+                continue;
+            }
+
+            foreach (var header in source)
+            {
+                var tag = _headers.TagName(direction, header.Key);
+
+                if (tag is null || !budget.TryReserve())
+                {
+                    continue;
+                }
+
+                // Every value of the header, joined: a dropped second value would look like evidence that the
+                // provider sent one, and the length bound still applies after the join.
+                var joined = string.Join(
+                    ", ",
+                    header.Value.Where(value => !string.IsNullOrWhiteSpace(value)));
+
+                var value = _headers.Value(joined);
+
+                if (value is not null)
+                {
+                    scope.RecordTagIfSupported(tag, value);
+                }
+            }
+        }
+    }
+
+    /// <summary>How many headers one request scope may store.</summary>
+    private sealed class HeaderBudget
+    {
+        private readonly int _limit;
+        private int _used;
+
+        public HeaderBudget(int limit)
+        {
+            _limit = limit;
+        }
+
+        public bool TryReserve()
+            => Interlocked.Increment(ref _used) <= _limit;
     }
 
     private static bool TryReadHeader(

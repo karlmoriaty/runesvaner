@@ -79,6 +79,19 @@ Behavior:
         public string Environment { get; set; } = "";
     }
 
+    public sealed class RunesvanerHeaderPolicy
+    {
+        public static RunesvanerHeaderPolicy None { get; }
+        public bool IsEmpty { get; }
+        public int MaxValues { get; }
+        public int MaxValueLength { get; }
+        public string? TagName(RunesvanerHeaderDirection direction, string name);
+        public string? Value(string? value);
+        public IReadOnlyList<string> FindForbidden();
+    }
+
+    public enum RunesvanerHeaderDirection { Request, Response }
+
     // Default is Sqlite in libraries/apps; overridden to Jsonl when the CLI is published with Native AOT.
     // The CLI can explicitly select `--storage sqlite`; falls back on failure.
     public sealed class StorageOptions
@@ -142,6 +155,36 @@ Behavior:
             "set-cookie"
         ];
     }
+
+### 3.2.1 Header collection (implemented)
+
+The sketch above groups options into nested objects; the shipped `RunesvanerOptions` keeps them flat. Header
+collection is the newest of them:
+
+```csharp
+public IReadOnlyList<string> CollectRequestHeaders { get; set; }   // empty: nothing captured
+public IReadOnlyList<string> CollectResponseHeaders { get; set; }  // empty: nothing captured
+public int MaxCapturedHeaders { get; set; }                        // default 32
+public int MaxHeaderValueLength { get; set; }                       // default 512
+public RunesvanerHeaderPolicy BuildHeaderPolicy();
+```
+
+Pass the built policy to the transport:
+
+```csharp
+using var client = new HttpClient(new RunesvanerHttpHandler(
+    RunesvanerHttpHandler.CreateSocketsHandler(),
+    options.BuildHeaderPolicy()));
+```
+
+`RunesvanerHeaderPolicy` is the single place that decides whether a header may be stored, under which tag name, and
+in what form: allowlist membership (case-insensitive), a token-grammar check on the name, the absolute denylist from
+`RunesvanerRedaction`, value scrubbing through the configured `IRunesvanerContentRedactor`, the length bound, and the
+refusal of control characters. `FindForbidden()` exists so `AddRunesvaner` can fail at startup rather than collect
+nothing; `TagName` re-applies the same gates, so a hand-built policy cannot bypass the denylist either.
+
+Stored tags are `header.request.<name>` and `header.response.<name>`, lowercased - direction is part of the name
+because a single namespace lets one side silently overwrite the other.
 
 ### 3.3 Enums
 

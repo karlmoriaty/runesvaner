@@ -146,6 +146,48 @@
         ];
     }
 
+    public sealed class RunesvanerHeaderPolicy
+    {
+        public static RunesvanerHeaderPolicy None { get; }
+        public bool IsEmpty { get; }
+        public int MaxValues { get; }
+        public int MaxValueLength { get; }
+        public string? TagName(RunesvanerHeaderDirection direction, string name);
+        public string? Value(string? value);
+        public IReadOnlyList<string> FindForbidden();
+    }
+
+    public enum RunesvanerHeaderDirection { Request, Response }
+
+### 3.2.1 Header 采集（已实现）
+
+上面的草图把选项分成了嵌套对象；实际发布的 `RunesvanerOptions` 仍是平铺字段。header 采集是其中最新的一组：
+
+```csharp
+public IReadOnlyList<string> CollectRequestHeaders { get; set; }   // 空：什么都不采集
+public IReadOnlyList<string> CollectResponseHeaders { get; set; }  // 空：什么都不采集
+public int MaxCapturedHeaders { get; set; }                        // 默认 32
+public int MaxHeaderValueLength { get; set; }                     // 默认 512
+public RunesvanerHeaderPolicy BuildHeaderPolicy();
+```
+
+把构造出的 policy 交给 transport：
+
+```csharp
+using var client = new HttpClient(new RunesvanerHttpHandler(
+    RunesvanerHttpHandler.CreateSocketsHandler(),
+    options.BuildHeaderPolicy()));
+```
+
+`RunesvanerHeaderPolicy` 是唯一的决策点：某个 header 能否被存、存成什么 tag 名、以什么形式存——白名单匹配
+（忽略大小写）、名称的 token 语法校验、来自 `RunesvanerRedaction` 的绝对黑名单、经所配置
+`IRunesvanerContentRedactor` 的值脱敏、长度上限，以及控制字符的拒绝。提供 `FindForbidden()` 是为了让
+`AddRunesvaner` 能在启动时失败，而不是采不到任何东西；`TagName` 会重新执行同一批判定，因此手工构造的 policy
+也无法绕开黑名单。
+
+存入的 tag 是 `header.request.<name>` 与 `header.response.<name>`（小写）——方向进名字，是因为单一命名空间会让
+一侧静默覆盖另一侧。
+
 ### 3.3 枚举
 
     public enum StorageMode { Jsonl, Sqlite, Memory }

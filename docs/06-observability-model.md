@@ -459,13 +459,17 @@ Risks:
 | `public` | model, provider, duration, token count | Yes |
 | `internal` | feature, tenant_hash, prompt_version | Yes (hashed) |
 | `sensitive` | prompt, completion, user_id, raw URL | No |
-| `secret` | Authorization, api-key, cookie | Never collected |
+| `secret` | Authorization, api-key, cookie | Never collected — unreachable by configuration, see §3.3 |
+| `internal` | `header.request.<name>`, `header.response.<name>` | Only when the name is allowlisted, and after scrubbing and the length bound |
 
 Rules:
 
 - `sensitive` fields are recorded only when `ContentCapture.Full`.
 - Run `IRunesvanerContentRedactor` before export (implemented earlier than the requirement: the redactor runs at capture time through `RunesvanerContentPolicy.Redactor`, so recognized secrets never reach the store in the first place. The version that produced a capture is recorded on the record itself as `content.redactorVersion`, which Studio's request detail returns; the OTLP exporter does not carry content text or hashes, so nothing here widens the export surface).
 - Logs, exception messages, and HTTP headers must never contain `secret`.
+- Collected headers are scrubbed by `IRunesvanerContentRedactor` like any other stored text, so an allowlisted
+  custom header that happens to carry a token does not become a leak. The classification of the name is decided
+  by the denylist, not by the operator's intent.
 
 ---
 

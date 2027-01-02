@@ -90,10 +90,26 @@ Dropped by default:
 - `x-amz-security-token`
 - `x-goog-api-key`
 
-Rules:
+Rules (implemented: `RunesvanerHeaderPolicy`, `RunesvanerHttpHandler`):
 
-- Allowlist takes precedence over denylist: only explicitly allowed headers are collected.
-- If users collect custom headers, it must be explicitly configured and warned about in the documentation.
+- Only explicitly allowlisted headers are collected. `RunesvanerOptions.CollectRequestHeaders` and
+  `CollectResponseHeaders` are empty by default, so a default configuration stores no header tags at all.
+- The denylist above is absolute, not a default that an allowlist can override. "Allowlist takes precedence"
+  means a header must survive both gates: unlisted names are never collected, and denylisted names are never
+  collected *even when listed*. A policy built by hand cannot store a cookie either, so the guarantee does not
+  depend on the caller going through the DI registration.
+- Naming a denylisted header in an allowlist is a configuration error and fails at startup from `AddRunesvaner`,
+  with the offending names in the message. Silently dropping it would leave an operator diagnosing a column they
+  believe they filled.
+- Stored as tags `header.request.<name>` and `header.response.<name>`, lowercased. The direction is part of the
+  name because one header can legitimately be allowlisted on both sides, and a single namespace would let
+  whichever was written last silently replace the other. Tags never become metric labels, so a custom header
+  cannot multiply label cardinality.
+- Values pass through `IRunesvanerContentRedactor` before storage, are cut at `MaxHeaderValueLength` with a
+  visible truncation marker, are rejected outright when they contain a control character, and at most
+  `MaxCapturedHeaders` are stored per request.
+- Request bodies and raw URLs remain out of scope here: they are covered by content capture and endpoint
+  normalization respectively, and a header allowlist is not a way to reach them.
 
 ### 3.4 Logs
 

@@ -112,6 +112,40 @@ public sealed class RunesvanerOptions
     /// <summary>Gets or sets the maximum number of characters stored per captured text field.</summary>
     public int MaxCapturedCharacters { get; set; } = 8_192;
 
+    /// <summary>
+    /// Gets or sets the request header names to store.
+    /// </summary>
+    /// <remarks>
+    /// Empty by default, and a name has to be listed to be stored (docs/09-security-privacy.md §3.3). Headers are
+    /// where credentials, cookies and client identifiers live, so they are not something a diagnostic tool should
+    /// collect because it happens to be able to. Names on the fixed denylist are refused even when listed here,
+    /// and that refusal arrives as a startup error rather than as a header that silently never appears.
+    /// Stored as tags named <c>header.request.&lt;name&gt;</c>; tags stay out of metric labels, so a custom header
+    /// cannot multiply label cardinality.
+    /// </remarks>
+    public IReadOnlyList<string> CollectRequestHeaders { get; set; } = [];
+
+    /// <summary>Gets or sets the response header names to store; same rules as <see cref="CollectRequestHeaders"/>.</summary>
+    public IReadOnlyList<string> CollectResponseHeaders { get; set; } = [];
+
+    /// <summary>Gets or sets how many collected headers may be stored for one request.</summary>
+    public int MaxCapturedHeaders { get; set; } = 32;
+
+    /// <summary>Gets or sets the stored length bound for a single header value.</summary>
+    public int MaxHeaderValueLength { get; set; } = 512;
+
+    /// <summary>
+    /// Builds the header policy these options describe.
+    /// </summary>
+    /// <returns>A policy usable by the HTTP handler; empty options produce a policy that captures nothing.</returns>
+    public RunesvanerHeaderPolicy BuildHeaderPolicy()
+        => new(
+            CollectRequestHeaders,
+            CollectResponseHeaders,
+            MaxCapturedHeaders,
+            MaxHeaderValueLength,
+            ContentRedactor);
+
     /// <summary>Gets or sets the retention window in days; zero disables time-based pruning.</summary>
     public int RetentionDays { get; set; }
 

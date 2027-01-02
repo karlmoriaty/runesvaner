@@ -398,13 +398,16 @@ TTFT：`[0.01, 0.025, 0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 3.2, 6.4, 12.8]`。
 | `public` | model、provider、duration、token 数 | 是 |
 | `internal` | feature、tenant_hash、prompt_version | 是（哈希） |
 | `sensitive` | prompt、completion、user_id、原始 URL | 否 |
-| `secret` | Authorization、api-key、cookie | 永不采集 |
+| `secret` | Authorization、api-key、cookie | 永不采集——配置也无法越过，见 §3.3 |
+| `internal` | `header.request.<name>`、`header.response.<name>` | 仅当名称被列入白名单，且经过脱敏与长度限制之后 |
 
 规则：
 
 - `sensitive` 字段仅 `ContentCapture.Full` 时记录。
 - 导出前执行 `IContentRedactor`。
 - 日志、异常消息、HTTP header 均不得包含 `secret`。
+- 被采集的 header 与任何其他被存储的文本一样经过 `IRunesvanerContentRedactor` 脱敏，因此即便某个被白名单放行的自定义
+  header 恰好携带了令牌，也不会因此变成泄露。一个名称的分级由黑名单决定，而不是由运维人员的意图决定。
 
 ---
 
