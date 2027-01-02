@@ -2,6 +2,11 @@
 
 This runbook is for the repository owner. It does not store or request credentials.
 
+The automated path is `.github/workflows/release.yml`: pushing a `v*` tag, or dispatching it from an existing tag
+with `gh workflow run release.yml --ref v0.3.0-alpha.2`, builds, tests, packs, and verifies the ten packages,
+publishes to NuGet when the repository secret `NUGET_API_KEY` is configured, and creates or updates the GitHub
+Release with the `.nupkg` assets. The manual steps below remain the fallback.
+
 ## 1. Prerequisites
 
 - A NuGet.org account owned by you, with the `Runesvaner` package ID available.
@@ -13,7 +18,7 @@ This runbook is for the repository owner. It does not store or request credentia
 
 | Check | Command / evidence |
 | --- | --- |
-| Tests | `dotnet test Runesvaner.sln -c Release` → 100 passed |
+| Tests | `dotnet test Runesvaner.sln -c Release` → 459 test cases, 0 failed (3 platform-specific skips on Windows) |
 | Pack | `dotnet pack Runesvaner.sln -c Release --no-build -o artifacts/packages` |
 | Package count | 10 packages, version `0.3.0-alpha.2` |
 | No samples | `Runesvaner.Sample.*.nupkg` must not exist |

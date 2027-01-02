@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -16,6 +17,13 @@ jobs:
     env:
       NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
     steps:
+      - name: Require a tag ref
+        run: |
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            echo "Dispatch this workflow from a release tag, e.g. gh workflow run release.yml --ref v0.3.0-alpha.2" >&2
+            exit 1
+          fi
+
       - name: Checkout
         uses: actions/checkout@v7
 
