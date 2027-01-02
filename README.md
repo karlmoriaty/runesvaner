@@ -91,6 +91,20 @@ dotnet run --project src/Runesvaner.Cli -c Release -- costs
 
 `report` reads `.runesvaner/sessions/*.jsonl` and prints request count, model, duration, TTFT, cost, and status.
 
+### Try a real provider
+
+The samples above never touch the network. To record one real OpenAI-compatible request (OpenAI, DeepSeek, Qwen, Kimi, a gateway, ...):
+
+```bash
+export RUNESVANER_API_KEY="..."          # required
+export RUNESVANER_MODEL="gpt-5-mini"     # required; the model id your endpoint expects
+export RUNESVANER_BASE_URL="https://api.openai.com/v1/"   # default; any OpenAI-compatible base URL
+export RUNESVANER_PROVIDER="azure-openai" # price-table provider (default openai)
+dotnet run --project samples/Runesvaner.Sample.RealProvider -c Release
+```
+
+The built-in price snapshot covers six models (Anthropic and Azure OpenAI; see [pricing/README.md](pricing/README.md)). Any other model stays explicitly `Unknown` — never `0` — until you point `RUNESVANER_PRICE_TABLE` at a JSON price table.
+
 <details>
 <summary><b>All samples</b></summary>
 
@@ -104,6 +118,7 @@ dotnet run --project src/Runesvaner.Cli -c Release -- costs
 | `Runesvaner.Sample.VectorData` | Vector search recording: collection, top_k, duration |
 | `Runesvaner.Sample.OpenAIProtocol` | OpenAI protocol path against a local mock, with HTTP segments |
 | `Runesvaner.Sample.Aot` | Native AOT smoke: non-streaming, streaming, and error path |
+| `Runesvaner.Sample.RealProvider` | One env-driven request to a real OpenAI-compatible endpoint |
 
 </details>
 
@@ -173,6 +188,12 @@ Run from source with `dotnet run --project src/Runesvaner.Cli -c Release -- <com
 `--path <directory>` selects the data directory (default `.runesvaner`).
 
 ### Studio
+
+<p align="center">
+  <img src="https://karlmoriaty.github.io/runesvaner/assets/studio-cost-ledger.png" alt="Runesvaner Studio: cost summary, sessions, and cost by provider and model" width="860" />
+</p>
+
+<p align="center"><sub>Runesvaner Studio — local, read-only, loopback and token protected.</sub></p>
 
 ```bash
 npm ci --prefix src/Runesvaner.Studio.UI
