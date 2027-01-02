@@ -463,7 +463,7 @@ Risks:
 Rules:
 
 - `sensitive` fields are recorded only when `ContentCapture.Full`.
-- Run `IContentRedactor` before export.
+- Run `IRunesvanerContentRedactor` before export (implemented earlier than the requirement: the redactor runs at capture time through `RunesvanerContentPolicy.Redactor`, so recognized secrets never reach the store in the first place. The version that produced a capture is recorded on the record itself as `content.redactorVersion`, which Studio's request detail returns; the OTLP exporter does not carry content text or hashes, so nothing here widens the export surface).
 - Logs, exception messages, and HTTP headers must never contain `secret`.
 
 ---

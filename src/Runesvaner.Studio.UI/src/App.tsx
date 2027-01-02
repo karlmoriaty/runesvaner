@@ -472,6 +472,38 @@ function DetailPanel({ requestId, onClose }: { requestId: string; onClose: () =>
         </div>
       </div>
 
+      {record.content ? (
+        <div className={styles.detailSection}>
+          <div className={styles.kicker}>Privacy</div>
+          <h3 className={styles.sectionTitle}>Content capture</h3>
+          <div className={styles.kvList}>
+            <span>Prompt length</span>
+            <span className={styles.mono}>{record.content.promptLength}</span>
+            <span>Response length</span>
+            <span className={styles.mono}>{record.content.responseLength}</span>
+            <span>Prompt hash</span>
+            <span className={styles.mono}>{record.content.promptHash ?? '-'}</span>
+            <span>Response hash</span>
+            <span className={styles.mono}>{record.content.responseHash ?? '-'}</span>
+            <span>Text stored</span>
+            <span className={styles.mono}>
+              {record.content.prompt ?? record.content.response ? 'stored, redacted' : 'not stored (metadata only)'}
+            </span>
+            <span>Redactor</span>
+            <span className={styles.mono}>{record.content.redactorVersion ?? 'none'}</span>
+            <span>Truncated</span>
+            <span className={styles.mono}>
+              {record.content.promptTruncated || record.content.responseTruncated
+                ? 'yes - stored text is shorter than the captured length'
+                : 'no'}
+            </span>
+          </div>
+          <div className={styles.muted}>
+            Hashes are keyed with the capture salt, so they match repeated content only for whoever holds it.
+          </div>
+        </div>
+      ) : null}
+
       {record.tags && Object.keys(record.tags).length > 0 ? (
         <div className={styles.detailSection}>
           <div className={styles.kicker}>Attribution</div>

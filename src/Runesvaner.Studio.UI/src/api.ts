@@ -119,6 +119,18 @@ export type StreamStats = {
   finishReason: string | null;
 };
 
+export type ContentCapture = {
+  promptLength: number;
+  promptHash: string | null;
+  prompt: string | null;
+  responseLength: number;
+  responseHash: string | null;
+  response: string | null;
+  redactorVersion?: string | null;
+  promptTruncated?: boolean;
+  responseTruncated?: boolean;
+};
+
 export type RequestDetail = {
   requestId: string;
   operation: string;
@@ -136,6 +148,7 @@ export type RequestDetail = {
   tags: Record<string, string> | null;
   cost: CostBreakdown | null;
   stream: StreamStats | null;
+  content?: ContentCapture | null;
 };
 
 export const studioApi = createApi({

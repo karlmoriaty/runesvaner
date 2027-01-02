@@ -17,7 +17,7 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
     private readonly string? _provider;
     private readonly string? _endpoint;
     private readonly IReadOnlyDictionary<string, string>? _tags;
-    private readonly ContentCaptureMode _contentCapture;
+    private readonly RunesvanerContentPolicy _content;
     private readonly Func<object?, RunesvanerUsage?>? _usageExtractor;
     private readonly IRunesvanerTokenEstimator? _estimator;
     private readonly MultimodalUsageMode _multimodal;
@@ -29,6 +29,10 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
     /// <param name="endpoint">Endpoint recorded with each call, stripped of its query.</param>
     /// <param name="tags">Tags attached to every recorded call.</param>
     /// <param name="contentCapture">How much prompt and completion text to store.</param>
+    /// <param name="content">
+    /// Full content policy: mode, redactor, length bound, and hash salt. When supplied it wins over
+    /// <paramref name="contentCapture"/>; when omitted the mode is used with the default safeguards.
+    /// </param>
     /// <param name="usageExtractor">
     /// Reads usage from a connector specific metadata object. Semantic Kernel keeps model usage in the
     /// untyped <see cref="KernelContent.Metadata"/> bag, so connectors that do not report it as
@@ -46,14 +50,15 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
         ContentCaptureMode contentCapture = ContentCaptureMode.None,
         Func<object?, RunesvanerUsage?>? usageExtractor = null,
         IRunesvanerTokenEstimator? estimator = null,
-        MultimodalUsageMode multimodal = MultimodalUsageMode.AdditionalCounts)
+        MultimodalUsageMode multimodal = MultimodalUsageMode.AdditionalCounts,
+        RunesvanerContentPolicy? content = null)
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         _recorder = recorder ?? throw new ArgumentNullException(nameof(recorder));
         _provider = provider;
         _endpoint = endpoint;
         _tags = tags;
-        _contentCapture = contentCapture;
+        _content = content ?? RunesvanerContentPolicy.For(contentCapture);
         _usageExtractor = usageExtractor;
         _estimator = estimator;
         _multimodal = multimodal;
@@ -182,18 +187,6 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
         return builder.ToString();
     }
 
-    private static RunesvanerContentCapture CaptureContent(
-        string prompt,
-        string response,
-        ContentCaptureMode mode)
-        => new(
-            prompt.Length,
-            Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(prompt)))[..16],
-            mode == ContentCaptureMode.Full ? prompt : null,
-            response.Length,
-            Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(response)))[..16],
-            mode == ContentCaptureMode.Full ? response : null);
-
     /// <summary>Gets the attributes reported by the inner service.</summary>
     public IReadOnlyDictionary<string, object?> Attributes => _inner.Attributes;
 
@@ -211,7 +204,7 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
                 .ConfigureAwait(false);
         }
 
-        var capture = _contentCapture != ContentCaptureMode.None;
+        var capture = _content.Mode != ContentCaptureMode.None;
         var measure = capture || _estimator is not null;
         var prompt = measure ? HistoryText(chatHistory) : null;
 
@@ -232,7 +225,10 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
 
             if (capture && prompt is not null)
             {
-                request.RecordContent(CaptureContent(prompt, completion, _contentCapture));
+                if (_content.Capture(prompt, completion) is { } captured)
+                {
+                    request.RecordContent(captured);
+                }
             }
 
             var reported = ExtractUsage(response.Select(message => message.Metadata));
@@ -260,7 +256,10 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
         {
             if (capture && prompt is not null)
             {
-                request.RecordContent(CaptureContent(prompt, string.Empty, _contentCapture));
+                if (_content.Capture(prompt, string.Empty) is { } captured)
+                {
+                    request.RecordContent(captured);
+                }
             }
 
             request.Complete(new RunesvanerRequestResult(
@@ -273,7 +272,10 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
         {
             if (capture && prompt is not null)
             {
-                request.RecordContent(CaptureContent(prompt, string.Empty, _contentCapture));
+                if (_content.Capture(prompt, string.Empty) is { } captured)
+                {
+                    request.RecordContent(captured);
+                }
             }
 
             request.Complete(new RunesvanerRequestResult(
@@ -307,7 +309,7 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
             yield break;
         }
 
-        var capture = _contentCapture != ContentCaptureMode.None;
+        var capture = _content.Mode != ContentCaptureMode.None;
         var measure = capture || _estimator is not null;
         var prompt = measure ? HistoryText(chatHistory) : null;
         var responseBuilder = measure ? new StringBuilder() : null;
@@ -414,9 +416,12 @@ public sealed class RunesvanerChatCompletionService : IChatCompletionService
     {
         var completion = responseBuilder?.ToString();
 
-        if (_contentCapture != ContentCaptureMode.None && prompt is not null)
+        if (_content.Mode != ContentCaptureMode.None && prompt is not null)
         {
-            request.RecordContent(CaptureContent(prompt, completion ?? string.Empty, _contentCapture));
+            if (_content.Capture(prompt, completion ?? string.Empty) is { } captured)
+            {
+                request.RecordContent(captured);
+            }
         }
 
         if (RunesvanerUsageEstimator.Fill(usage, prompt, completion, _estimator) is { } measured)

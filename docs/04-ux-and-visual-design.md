@@ -295,6 +295,7 @@ Structure:
 4. **Property panel**: provider, model, tenant hash, prompt version, attempt.
 5. **Cost card**: line items, price table version, cache hit rate.
 6. **Error / retry card**: error type, backoff, whether double billing is possible.
+7. **Content capture card**: stored lengths, keyed hashes, whether text was stored, which redactor produced it, and whether the stored text was cut at the configured bound - so a reader can tell what the capture does and does not hold about a request without opening the storage files.
 
 Waterfall rules:
 
