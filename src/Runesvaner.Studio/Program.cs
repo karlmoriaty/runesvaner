@@ -37,9 +37,12 @@ var token = string.IsNullOrWhiteSpace(configuredToken)
 
 var configuredDataPath = builder.Configuration["Studio:DataPath"]
     ?? Environment.GetEnvironmentVariable("RUNESVANER_DATA_PATH");
+// A configured path is validated at startup, where the operator can read the message, rather than when a
+// request first touches the store: Studio tightens permissions on this directory, and appsettings.json or an
+// inherited RUNESVANER_DATA_PATH is not something the operator necessarily typed.
 var dataPath = string.IsNullOrWhiteSpace(configuredDataPath)
     ? FindDataDirectory()
-    : configuredDataPath;
+    : RunesvanerDataPath.Validate(configuredDataPath, "Studio:DataPath");
 
 var databasePath = Path.Combine(dataPath, RunesvanerCaptureSources.DatabaseFileName);
 var usedSqliteFallback = false;

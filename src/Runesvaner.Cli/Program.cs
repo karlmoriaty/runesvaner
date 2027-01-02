@@ -9,9 +9,9 @@ var command = args.Length > 0 ? args[0] : "report";
 
 return command switch
 {
-    "report" => Report(ParsePath(args)),
-    "doctor" => Doctor(ParsePath(args)),
-    "costs" => Costs(ParsePath(args)),
+    "report" => WithPath(args, "report", Report),
+    "doctor" => WithPath(args, "doctor", Doctor),
+    "costs" => WithPath(args, "costs", Costs),
     "pricing" => Pricing(args),
     "reconcile" => Reconcile(args),
     "run" => Run(args),
@@ -31,7 +31,40 @@ static string ParsePath(string[] args)
         }
     }
 
-    return ".runesvaner";
+    return RunesvanerDataPath.DefaultDirectoryName;
+}
+
+/// <summary>
+/// Resolves --path into a validated capture root and runs a command against it.
+/// </summary>
+/// <remarks>
+/// A refused root is reported and exits 2 rather than falling back to the default silently: a script that
+/// pointed the CLI at a capture and got a different directory would otherwise produce a confident empty report.
+/// The store constructors validate too, so this is the readable message rather than the last line of defence.
+/// </remarks>
+static int WithPath(string[] args, string command, Func<string, int> action)
+{
+    if (!TryResolvedPath(args, command, out var path))
+    {
+        return 2;
+    }
+
+    return action(path);
+}
+
+static bool TryResolvedPath(string[] args, string command, out string dataPath)
+{
+    try
+    {
+        dataPath = RunesvanerDataPath.Validate(ParsePath(args), $"runesvaner {command} --path");
+        return true;
+    }
+    catch (InvalidOperationException failure)
+    {
+        Console.Error.WriteLine(failure.Message);
+        dataPath = string.Empty;
+        return false;
+    }
 }
 
 static int Report(string path)
@@ -239,7 +272,11 @@ static int Run(string[] args)
         return 2;
     }
 
-    var dataPath = Path.GetFullPath(ParsePath(args));
+    if (!TryResolvedPath(args, "run", out var dataPath))
+    {
+        return 2;
+    }
+
     var executable = args[separator + 1];
 
     var startInfo = new ProcessStartInfo(executable)
@@ -276,7 +313,10 @@ static int Run(string[] args)
 
 static int Export(string[] args)
 {
-    var dataPath = ParsePath(args);
+    if (!TryResolvedPath(args, "export", out var dataPath))
+    {
+        return 2;
+    }
     var format = ParseOption(args, "--format") ?? "json";
     var output = Path.GetFullPath(ParseOption(args, "--output") ?? "runesvaner-export.json");
 
@@ -323,7 +363,10 @@ static int Export(string[] args)
 
 static int Open(string[] args)
 {
-    var dataPath = Path.GetFullPath(ParsePath(args));
+    if (!TryResolvedPath(args, "open", out var dataPath))
+    {
+        return 2;
+    }
     var studioAssembly = Path.Combine(AppContext.BaseDirectory, "Runesvaner.Studio.dll");
 
     if (!File.Exists(studioAssembly))
@@ -372,7 +415,11 @@ static int Reconcile(string[] args)
         return 2;
     }
 
-    var dataPath = ParsePath(args);
+    if (!TryResolvedPath(args, "reconcile", out var dataPath))
+    {
+        return 2;
+    }
+
     var threshold = 5.0;
     var thresholdText = ParseOption(args, "--threshold");
 
