@@ -43,6 +43,10 @@ var dataPath = string.IsNullOrWhiteSpace(configuredDataPath)
 
 var databasePath = Path.Combine(dataPath, RunesvanerCaptureSources.DatabaseFileName);
 var usedSqliteFallback = false;
+
+// Records the reader refused to parse, counted by the bound they broke. A capture is an attachment someone
+// emailed, so a subset that looks complete is the failure mode worth reporting (docs/09 §5).
+var readAudit = new RunesvanerReadAudit();
 IDisposable? ownedQueryStore = null;
 IRunesvanerQueryStore queryStore;
 
@@ -51,7 +55,7 @@ if (RunesvanerCaptureSources.HasSqliteDatabase(dataPath))
 {
     try
     {
-        var sqliteStore = new SqliteRunesvanerStore(databasePath);
+        var sqliteStore = new SqliteRunesvanerStore(databasePath, readObserver: readAudit);
         ownedQueryStore = sqliteStore;
         queryStore = sqliteStore;
     }
@@ -62,13 +66,13 @@ if (RunesvanerCaptureSources.HasSqliteDatabase(dataPath))
             exception,
             "SQLite unavailable at {DatabasePath}; reading JSONL instead.",
             databasePath);
-        queryStore = new JsonlRunesvanerQueryStore(dataPath);
+        queryStore = new JsonlRunesvanerQueryStore(dataPath, readAudit);
         usedSqliteFallback = true;
     }
 }
 else
 {
-    queryStore = new JsonlRunesvanerQueryStore(dataPath);
+    queryStore = new JsonlRunesvanerQueryStore(dataPath, readAudit);
 }
 
 if (ownedQueryStore is not null)
@@ -126,6 +130,12 @@ app.MapGet("/api/health", () => Results.Ok(new
     // What the attached store really honours. A custom store that ignores a predicate would otherwise show
     // up as a quietly wrong subset in the UI.
     capabilities = queryStore.Capabilities().ToString(),
+
+    // What the reader threw away, counted by the bound each record broke. A cost figure or a request count
+    // computed over a capture that lost rows is a number over a subset, and the UI has to be able to say so
+    // rather than presenting a partial capture as the whole one.
+    skippedRecords = readAudit.Rejected,
+    skippedDetail = readAudit.ToString(),
 }));
 
 app.MapGet("/api/costs", async (CancellationToken cancellationToken) =>

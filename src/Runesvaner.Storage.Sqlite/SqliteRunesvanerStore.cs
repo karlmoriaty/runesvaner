@@ -41,11 +41,24 @@ public sealed class SqliteRunesvanerStore
     private readonly string _databasePath;
     private readonly int _retentionDays;
     private readonly long _maxStorageBytes;
+    private readonly IRunesvanerReadObserver? _readObserver;
     private int _writes;
 
     /// <summary>Opens or creates the SQLite store at the supplied database path.</summary>
-    public SqliteRunesvanerStore(string databasePath, RunesvanerOptions? options = null)
+    /// <param name="databasePath">Where the database lives.</param>
+    /// <param name="options">Retention and storage options.</param>
+    /// <param name="readObserver">
+    /// Receives each stored payload that was refused rather than parsed. A capture can be handed around as an
+    /// attachment, so the read path treats its own database file as untrusted
+    /// (docs/09-security-privacy.md §5).
+    /// </param>
+    public SqliteRunesvanerStore(
+        string databasePath,
+        RunesvanerOptions? options = null,
+        IRunesvanerReadObserver? readObserver = null)
     {
+        _readObserver = readObserver;
+    
         var fullPath = Path.GetFullPath(databasePath);
         var directory = Path.GetDirectoryName(fullPath);
         if (!string.IsNullOrEmpty(directory))
@@ -176,12 +189,12 @@ public sealed class SqliteRunesvanerStore
             if (string.IsNullOrEmpty(sessionId))
             {
                 command.CommandText =
-                    "SELECT payload FROM requests ORDER BY started_at DESC LIMIT $limit;";
+                    "SELECT " + PayloadProjection + " FROM requests ORDER BY started_at DESC LIMIT $limit;";
             }
             else
             {
                 command.CommandText =
-                    "SELECT payload FROM requests WHERE session_id = $session ORDER BY started_at DESC LIMIT $limit;";
+                    "SELECT " + PayloadProjection + " FROM requests WHERE session_id = $session ORDER BY started_at DESC LIMIT $limit;";
                 command.Parameters.AddWithValue("$session", sessionId);
             }
 
@@ -273,7 +286,7 @@ public sealed class SqliteRunesvanerStore
         lock (_gate)
         {
             using var command = _connection.CreateCommand();
-            var sql = new StringBuilder("SELECT payload FROM requests WHERE 1 = 1");
+            var sql = new StringBuilder("SELECT " + PayloadProjection + " FROM requests WHERE 1 = 1");
 
             if (!string.IsNullOrEmpty(filter.SessionId))
             {
@@ -390,7 +403,7 @@ public sealed class SqliteRunesvanerStore
         lock (_gate)
         {
             using var command = _connection.CreateCommand();
-            command.CommandText = "SELECT payload FROM requests WHERE id = $id LIMIT 1;";
+            command.CommandText = "SELECT " + PayloadProjection + " FROM requests WHERE id = $id LIMIT 1;";
             command.Parameters.AddWithValue("$id", requestId);
 
             return new ValueTask<RunesvanerRequestRecord?>(
@@ -407,7 +420,7 @@ public sealed class SqliteRunesvanerStore
         lock (_gate)
         {
             using var command = _connection.CreateCommand();
-            command.CommandText = "SELECT payload FROM requests ORDER BY started_at DESC;";
+            command.CommandText = "SELECT " + PayloadProjection + " FROM requests ORDER BY started_at DESC;";
 
             return new ValueTask<IReadOnlyList<RunesvanerSessionSummary>>(
                 RunesvanerSessionAggregator.Aggregate(ReadPayloads(command)));
@@ -611,14 +624,62 @@ public sealed class SqliteRunesvanerStore
         command.ExecuteNonQuery();
     }
 
-    private static List<RunesvanerRequestRecord> ReadPayloads(SqliteCommand command)
+    /// <summary>
+    /// Selects a payload no longer than the read bound plus one character. The bound has to be applied where
+    /// the value is produced: Microsoft.Data.Sqlite materializes a column when the reader advances, so a
+    /// sixteen megabyte payload chosen by <c>SELECT payload</c> is already in the process before any C# check
+    /// can object. Asking SQLite for one character past the limit keeps the refusal honest - a result of
+    /// exactly that length is a row that was longer - without transferring the excess.
+    /// </summary>
+    private static readonly string PayloadProjection =
+        $"substr(payload, 1, {RunesvanerJsonLimits.MaxLineLength + 1})";
+
+    private List<RunesvanerRequestRecord> ReadPayloads(SqliteCommand command)
     {
         using var reader = command.ExecuteReader();
         var records = new List<RunesvanerRequestRecord>();
+        var row = 0;
 
         while (reader.Read())
         {
+            row++;
             var payload = reader.GetString(0);
+
+            // One character past the bound is what the projection can reveal, and it means the stored row was
+            // longer than this reader is willing to hold.
+            if (payload.Length > RunesvanerJsonLimits.MaxLineLength)
+            {
+                _readObserver?.OnRejected(
+                    "requests",
+                    $"row {row}",
+                    RunesvanerRejectReason.LineLength,
+                    payload.Length);
+                continue;
+            }
+
+            // The bounds are the ones documented for a capture, applied to a payload the same way they are
+            // applied to a JSONL line: refuse the oversized document before building a model of it, and name
+            // which bound broke.
+            var reason = RunesvanerJsonLimits.Check(payload);
+            if (reason != RunesvanerRejectReason.None)
+            {
+                if (reason == RunesvanerRejectReason.Malformed)
+                {
+                    // A row that SQLite itself stored is unlikely to be untokenizable; the deserializer still
+                    // has to agree, so fall through rather than calling it here.
+                    reason = RunesvanerRejectReason.None;
+                }
+                else
+                {
+                    _readObserver?.OnRejected(
+                        "requests",
+                        $"row {row}",
+                        reason,
+                        payload.Length);
+                    continue;
+                }
+            }
+
             try
             {
                 var record = JsonSerializer.Deserialize(
@@ -632,7 +693,8 @@ public sealed class SqliteRunesvanerStore
             }
             catch (JsonException)
             {
-                // Ignore a payload that cannot be read; keep the rest queryable.
+                // Ignore a payload that cannot be read; keep the rest queryable, and say which one was dropped.
+                _readObserver?.OnRejected("requests", $"row {row}", RunesvanerRejectReason.Malformed, payload.Length);
             }
         }
 

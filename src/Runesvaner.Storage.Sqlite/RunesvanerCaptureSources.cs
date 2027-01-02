@@ -30,24 +30,38 @@ public static class RunesvanerCaptureSources
     /// Opens the capture as a query store. The caller owns disposal.
     /// </summary>
     /// <param name="dataPath">The capture directory.</param>
-    public static IRunesvanerQueryStore Open(string dataPath)
+    /// <param name="readObserver">
+    /// Receives each record the reader refused to parse, with the bound it broke.
+    /// </param>
+    public static IRunesvanerQueryStore Open(
+        string dataPath,
+        IRunesvanerReadObserver? readObserver = null)
         => HasSqliteDatabase(dataPath)
-            ? new SqliteRunesvanerStore(Path.Combine(dataPath, DatabaseFileName))
-            : new JsonlRunesvanerQueryStore(dataPath);
+            ? new SqliteRunesvanerStore(Path.Combine(dataPath, DatabaseFileName), options: null, readObserver)
+            : new JsonlRunesvanerQueryStore(dataPath, readObserver);
 
     /// <summary>
     /// Reads every record from whichever backend is present, so CLI commands and Studio do not each reimplement
     /// the decision and disagree about what a directory contains.
     /// </summary>
     /// <param name="dataPath">The capture directory.</param>
-    public static IReadOnlyList<RunesvanerRequestRecord> ReadAll(string dataPath)
+    /// <param name="readObserver">
+    /// Receives each record the reader refused. Totals computed over a capture that lost records to a bad line
+    /// are totals over a subset, and a number printed without that fact is a wrong number.
+    /// </param>
+    public static IReadOnlyList<RunesvanerRequestRecord> ReadAll(
+        string dataPath,
+        IRunesvanerReadObserver? readObserver = null)
     {
         if (!HasSqliteDatabase(dataPath))
         {
-            return [.. JsonlRunesvanerStore.ReadAll(dataPath)];
+            return [.. JsonlRunesvanerStore.ReadAll(dataPath, readObserver)];
         }
 
-        using var store = new SqliteRunesvanerStore(Path.Combine(dataPath, DatabaseFileName));
+        using var store = new SqliteRunesvanerStore(
+            Path.Combine(dataPath, DatabaseFileName),
+            options: null,
+            readObserver);
 
         return store
             .ReadRequestsAsync(null, RunesvanerQueryFilter.Unbounded, CancellationToken.None)

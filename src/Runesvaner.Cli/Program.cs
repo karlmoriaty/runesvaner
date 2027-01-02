@@ -206,8 +206,10 @@ static int Doctor(string path)
     var fullPath = Path.GetFullPath(path);
 
     // Reporting the backend and the count together is what makes "I captured records but see none" a
-    // one-line diagnosis instead of a guess about which format was written.
-    var records = RunesvanerCaptureSources.ReadAll(path);
+    // one-line diagnosis instead of a guess about which format was written. The audit is the other half of
+    // that sentence: a capture can also be readable in part, which no record count reveals on its own.
+    var audit = new RunesvanerReadAudit();
+    var records = RunesvanerCaptureSources.ReadAll(path, audit);
     var backend = RunesvanerCaptureSources.Describe(path);
 
     Console.WriteLine("Runesvaner doctor");
@@ -218,6 +220,12 @@ static int Doctor(string path)
     Console.WriteLine($"Sessions directory exists: {Directory.Exists(Path.Combine(fullPath, "sessions"))}");
     Console.WriteLine($"Database exists: {File.Exists(Path.Combine(fullPath, RunesvanerCaptureSources.DatabaseFileName))}");
     Console.WriteLine($"Records: {records.Count}");
+    Console.WriteLine($"Parse audit: {audit}");
+    foreach (var example in audit.Examples())
+    {
+        Console.WriteLine($"  skipped {example}");
+    }
+
     return 0;
 }
 
